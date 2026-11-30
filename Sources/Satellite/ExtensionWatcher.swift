@@ -1,6 +1,5 @@
 import CoreServices
 import Foundation
-import WebKit
 
 extension Notification.Name {
     /// Posted after files changed and extensions were reloaded. userInfo: "message" (String), "isError" (Bool).

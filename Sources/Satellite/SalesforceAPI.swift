@@ -1,5 +1,5 @@
+import CEFKit
 import Foundation
-import WebKit
 
 /// Read-only SOQL for extensions with the "salesforce" permission. The query runs here, with the `sid` cookie the
 /// signed-in user already has for the page's org, so the session never reaches a webpage; only the records do.
@@ -38,21 +38,17 @@ enum SalesforceAPI {
         return nil
     }
 
-    /// Whether the browser would send `cookie` to https://`host`/.
-    nonisolated static func cookie(_ cookie: HTTPCookie, appliesTo host: String) -> Bool {
-        let domain = cookie.domain.lowercased()
-        guard domain.hasPrefix(".") else { return domain == host }
-        return host == domain.dropFirst() || host.hasSuffix(domain)
-    }
-
     /// Runs `soql` against the REST API and returns its response (`{ totalSize, done, records }`) as JSON text.
     static func query(_ soql: String, pageHost: String) async throws -> String {
         guard let host = apiHost(forPageHost: pageHost) else {
             throw Failure(message: "Salesforce queries work only on Salesforce Lightning or My Domain pages.")
         }
-        let cookies = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
-        guard let sid = cookies.filter({ $0.name == "sid" && cookie($0, appliesTo: host) })
-            .max(by: { $0.domain.count < $1.domain.count })?.value else {
+        // CEF returns the cookies the browser would send to this URL, so domain and path scoping is already applied.
+        let cookies = await withCheckedContinuation { continuation in
+            SATCEF.cookies(forURL: "https://\(host)/") { continuation.resume(returning: $0) }
+        }
+        guard let sid = cookies.filter({ ($0["name"] as? String) == "sid" })
+            .max(by: { (($0["domain"] as? String)?.count ?? 0) < (($1["domain"] as? String)?.count ?? 0) })?["value"] as? String else {
             throw Failure(message: "No Salesforce session for \(host). Sign in to Salesforce in Satellite, then reload the page.")
         }
 

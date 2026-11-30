@@ -199,5 +199,52 @@ MainActor.assumeIsolated {
     UserDefaults.standard.removeObject(forKey: MCPDefaults.mode)
 }
 
+// MARK: Queued tasks (what the admin's Send command delivers)
+
+// The task as the admin tool puts it on the wire (tasks.mjs `wire`), decoded and run by this device: an extension's
+// command with its arguments, refusals with reasons, and the log that makes a repeated delivery run once.
+MainActor.assumeIsolated {
+    func decode(_ json: String) -> ManagementTask? { try? JSONDecoder().decode(ManagementTask.self, from: Data(json.utf8)) }
+    func run(_ task: ManagementTask) -> ManagementTaskResult {
+        var result = ManagementTaskResult.failure("no answer")
+        var done = false
+        Task { @MainActor in result = await ManagementTasks.run(task); done = true }
+        let end = Date().addingTimeInterval(10)
+        while !done, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        return result
+    }
+
+    let command = decode(#"{"taskId":"t1","kind":"command","target":"demo/echo","action":null,"args":{"word":"hi","n":3,"loud":true,"none":null}}"#)
+    check(command?.args?["word"] == .string("hi") && command?.args?["n"] == .number(3) && command?.args?["loud"] == .bool(true) && command?.args?["none"] == .null,
+          "a task's arguments decode: text, numbers, true/false, null")
+    check(decode(#"{"taskId":"t","kind":"command","target":"x/y","args":{"bad":{"nested":1}}}"#) == nil, "nested argument values are refused")
+    if let command {
+        let missing = run(command)
+        check(!missing.ok && missing.error?.hasPrefix("No command \u{201C}demo/echo\u{201D}") == true, "an extension command that isn't there fails with a reason")
+    }
+    let unknownApp = run(decode(#"{"taskId":"t2","kind":"app","target":"format-disk"}"#)!)
+    check(!unknownApp.ok && unknownApp.error?.contains("Unknown app action") == true, "an unknown app action is refused")
+    let badURL = run(decode(#"{"taskId":"t3","kind":"app","target":"open-url","args":{"url":"file:///etc/passwd"}}"#)!)
+    check(!badURL.ok && badURL.error?.contains("http(s)") == true, "open-url takes only http(s)")
+    let noText = run(decode(#"{"taskId":"t4","kind":"app","target":"show-message","args":{}}"#)!)
+    check(!noText.ok && noText.error == "show-message needs a text.", "show-message needs a text")
+    let badExt = run(decode(#"{"taskId":"t5","kind":"extension","target":"../evil","action":"uninstall"}"#)!)
+    check(!badExt.ok && badExt.error?.contains("isn\u{2019}t an extension id") == true, "an extension task checks the id")
+    let notInstalled = run(decode(#"{"taskId":"t6","kind":"extension","target":"not-here","action":"disable"}"#)!)
+    check(!notInstalled.ok && notInstalled.error == "not-here isn\u{2019}t installed on this Mac.", "disabling an extension that isn't installed says so")
+    let futureKind = run(decode(#"{"taskId":"t7","kind":"teleport","target":"x"}"#)!)
+    check(!futureKind.ok && futureKind.error?.contains("may be too old") == true, "a kind this Satellite doesn't know says it may be too old")
+    check(ManagementTasks.appActions == ["reload-pages", "check-updates", "show-message", "open-url"], "the app actions match the admin tool's")
+
+    // Run once: a task already done is answered from the log; one interrupted mid-run isn't run again.
+    let log = ManagementTaskLog.shared
+    log.record("done-1", .success("first"))
+    check(log.result(for: "done-1") == .success("first"), "a task already run is answered with its first result")
+    log.markRunning("half-1")
+    check(log.result(for: "half-1")?.ok == false && log.result(for: "half-1")?.error?.contains("wasn\u{2019}t run again") == true,
+          "a task interrupted mid-run isn't run a second time")
+    check(log.result(for: "never") == nil, "a new task id has no result yet")
+}
+
 print(failures == 0 ? "\nall passed" : "\n\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

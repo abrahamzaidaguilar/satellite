@@ -1,6 +1,6 @@
 # Satellite
 
-A native macOS app (Swift, AppKit, WKWebView) that keeps your work web apps in one window.
+A native macOS app (Swift, AppKit, Chromium) that keeps your work web apps in one window.
 
 - **Apps bar:** OrgCS, BT1, Okta, Splunk and others (`Cmd+1..9` to switch), as a rail down the left side or, with **Settings > General > Apps bar**, a bar along the top (see below).
 - **Right panel:** Claude, Gemini, Slackbot and a Terminal (`Cmd+Opt+1..9`, toggle with `Cmd+Opt+0`). The switcher shows each assistant's icon beside its name, as separate buttons (or the icon alone, see **Show only the icon** below). The **⋯** button beside the switcher picks the dock side, as in a browser's developer tools: **Main Window** (on the right) or **Separate Window**, which you can place on another screen. The same choice is in View > Dock Assistants.
@@ -9,13 +9,24 @@ A native macOS app (Swift, AppKit, WKWebView) that keeps your work web apps in o
 
 Sign-ins persist across launches, client certificates are chosen automatically when only one fits (otherwise you pick once and it is remembered), and USB security keys work for passkey (WebAuthn) sign-in.
 
+## Web engine
+
+Pages run in Chromium (through the [Chromium Embedded Framework](https://github.com/chromiumembedded/cef), CEF), so sites see Chrome and behave as they do there. That is what the Service Cloud Voice softphone (Amazon Connect's contact control panel, in a frame of the OrgCS page) and other Chrome-first apps need: WebRTC and microphone access in cross-site frames. Security keys still go through Satellite's own USB client (below), since embedded Chromium has no security-key prompt of its own.
+
+- **Microphone and camera:** the first time a site asks, Satellite asks you (once per site, remembered), then macOS asks once for Satellite. Salesforce's own sites and Amazon Connect's (`salesforce.com`, `force.com`, `my.connect.aws`, `awsapps.com`) get the microphone and camera without the first question, so an incoming call never waits on a dialog.
+- **Your data** is in `~/Library/Application Support/Satellite/Chromium` (cookies, site storage, cache). Sign-ins from the WebKit versions of Satellite don't carry over: sign in once again.
+- **Developer tools:** right-click a page > Inspect Element.
+- The engine is about 250 MB of the app.
+
 ## Build and run
 
-Requires macOS 14+ and the Swift toolchain (Xcode or Command Line Tools).
+Requires macOS 14+, the Swift toolchain (Xcode or Command Line Tools) and cmake (`brew install cmake`).
 
-    swift run              # dev run (no icon, notifications or updates)
-    scripts/bundle.sh      # builds dist/Satellite.app
+    scripts/fetch-cef.sh   # once: downloads the pinned CEF build into Vendor/ (~140 MB) and builds its wrapper
+    scripts/bundle.sh      # builds dist/Satellite.app (runs fetch-cef.sh itself if needed)
     open dist/Satellite.app
+
+`swift build` compiles everything, but Chromium only loads from an app bundle with its framework and helper apps, so run the bundled app rather than `swift run`. The checks (`scripts/test-*.sh`) build their own small bundle the same way (`scripts/test-lib.sh`); `scripts/test-engine.sh` covers the engine layer and `scripts/test-media.sh` the microphone path the softphone uses.
 
 ## Configuration
 
@@ -62,6 +73,24 @@ The find bar highlights every match on the page and counts them ("3 of 17"), in 
 Without the regex switch what you type is plain text, so `(` or `.` just match themselves and a space matches any run of white space, including the break between two blocks. With it, `^` and `$` match at the start and end of a block (a paragraph, a table cell), `.` stays inside a block while `\s` can cross from one block to the next (`Case Number\s+\d+` finds a label and the value next to it), and `\p{L}`-style classes work. The `...` button copies every match (one per line) to the clipboard. At most 10,000 matches are counted, and a pattern that backtracks badly, like `(a+)+$`, can make the page unresponsive until it finishes, as in any browser.
 
 Extensions can add their own with `satellite.shortcuts` (see below). They show up under an **Extensions** menu and in Settings > Shortcuts, and they never take a shortcut that is already in use.
+
+## Command palette and Satellite shell
+
+**View > Command Palette** (`Shift+Cmd+P`) finds any command by typing part of its name, Satellite's own and the ones extensions add, and runs it with Return. Extensions' commands come first, with the extension's name beside them, so typing an extension's name lists what it offers.
+
+**Shell** in the apps bar (above Groups), **View > Show Satellite Shell** (`Ctrl+\``), or "shell" in the palette opens a JavaScript prompt docked under the page, like the shell panel of MongoDB Compass; drag the divider to resize it, and the same button or command (or `Esc` in the prompt) hides it. **Settings > General > Show the Satellite Shell button** removes the button from the apps bar; the menu, palette and shortcut still open it. It runs in a page of its own with no sign-ins, and reaches Satellite through `sat`:
+
+| | |
+|---|---|
+| `sat.commands()` | The commands extensions expose, with their arguments |
+| `await sat.run('orgcs-remote/omni-set', { status: 'Break' })` | Runs one, with arguments (as you, like the palette) |
+| `await sat.pages()` | The pages open in Satellite, with ids |
+| `await sat.page('orgcs').read()` | A page (by id, or an app's name; the page in front when left out) as Markdown, as agents read it; `.read('Get Records')` for one part |
+| `await sat.page().eval('document.title')` | Runs code in the page in front: its DOM, in an isolated world (not the page's own variables), as an extension's script runs |
+| `await sat.soql('SELECT Id, CaseNumber FROM Case LIMIT 5')` | Read-only SOQL as you, against the org in front (or OrgCS); `sat.soql(query, 'bt1')` names another |
+| `await sat.app.commands()`, `sat.app.run('nav.reload')` | Satellite's own commands, by id |
+
+`await` works at the prompt, the last result is in `_`, arrays of records show as tables, `↑`/`↓` go through history (kept across launches), `Tab` completes (command ids too, inside `sat.run('`), `Shift+Return` adds a line, and `clear` empties the log. `sat.help()` lists all of it. Nothing asks for permission, because only you type here; it's the same reach Satellite's agents have once you allow them, without the prompts.
 
 ## Tab groups
 
@@ -130,7 +159,7 @@ The command uses `--scope user`, so Satellite is there in every Claude Code sess
 
 ## Security keys
 
-Sites that ask for a hardware security key (FIDO2 / WebAuthn, such as a YubiKey) work for both sign-in and registration, including PIN entry and older U2F-only keys. macOS only allows WebAuthn in a web view for apps holding an Apple-issued browser entitlement, so Satellite talks to USB keys itself. Touch ID, iCloud Keychain and phone passkeys aren't available, and keys are used over USB only. **Settings > General** shows the keys it detects.
+Sites that ask for a hardware security key (FIDO2 / WebAuthn, such as a YubiKey) work for both sign-in and registration, including PIN entry and older U2F-only keys. Satellite talks to USB keys itself, with its own prompt (embedded Chromium has none). Touch ID, iCloud Keychain and phone passkeys aren't available, and keys are used over USB only. **Settings > General** shows the keys it detects.
 
 ## Releases and updates
 
@@ -206,5 +235,7 @@ The repository publishes `skills.json` the same way the extension store publishe
 ## Managing a team's installs
 
 A team that runs Satellite on several Macs can manage them with [`tools/satellite-admin`](tools/satellite-admin/README.md), a small Node console. It takes inventory, removes or blocks extensions, pins versions, locks a few settings, and can block the local MCP server (`mcp off`, so no agent can read or act on pages through it — `read` allows reading only), across devices. Management is **mandatory for the build the team ships**: the admin bakes an enrollment profile into Satellite (`satellite-admin profile --out management.profile`, then `MANAGEMENT_PROFILE=management.profile scripts/bundle.sh`), and every copy of that build enrolls with the admin on first launch, with no user action — and re-enrols from the baked-in profile if the local state file is ever deleted. A build with no profile is an ordinary, unmanaged Satellite (and can still be enrolled by hand with `Satellite --enroll <token>` for testing). The admin can drive all of this from the command line or from a local web dashboard that `satellite-admin serve` prints a URL for (localhost only, key-protected). **Settings > Management** shows the managed device exactly what the policy does — which extensions are blocked or pinned, and which settings are locked (locked settings are greyed out in **Settings > General**) — but offers no way to turn it off. A blocked extension is removed and can't be reinstalled from the store, GitHub or a development folder.
+
+The admin can also **send a device commands**, queued until it's online: any command its extensions expose (with arguments, e.g. `orgcs-remote/omni-set` `status=Offline`), uninstall/disable/enable an extension, or an app action (reload pages, check for updates, show a message, open a page). From the dashboard (**Send command…** on a device, or **Send to all devices…**) or `satellite-admin send …`; the device's **Commands** list in the dashboard (and `satellite-admin tasks`) shows each one waiting, sent, then done or failed with what the device answered. `serve` delivers a device's open tasks the moment it checks in (a heartbeat is enough, so within a minute of Satellite opening) and retries unanswered ones every 30 seconds; the device runs each task once however often it arrives (it keeps a log of task ids for 30 days) and answers a repeat with the first result. A task never delivered expires after 7 days (`--expires`), and a waiting one can be cancelled. Every action the admin sends — those tasks, every policy change (one entry per affected device, done when the device reports applying it), enrolling — is listed per device and in the dashboard's **Activity** list (and `satellite-admin tasks`, `--pending` for what's unconfirmed), as waiting, sent, done, failed or expired. Tasks run without asking the user; Settings > Management says the administrator can do this. Devices older than Satellite 3.2 don't take tasks: the dashboard says so, and their extension buttons still use the old one-off command.
 
 The admin and devices talk over [Satella](tools/satellite-admin/satella.js), the relay the Astroverse extension also uses. Channels are public, so every message is signed (Ed25519) and encrypted to one recipient (X25519 → HKDF-SHA256 → AES-256-GCM); the relay sees only ciphertext. A device trusts only the admin whose profile it carries, applies each policy once, and ignores any policy not newer than the one it has — a replayed old policy can't weaken it. The protocol is implemented once in JavaScript (`tools/satellite-admin/protocol.cjs`) and once in Swift (`Sources/Satellite/ManagementProtocol.swift`); `scripts/test-management.sh` runs both, checks a Swift-sealed message opens in JavaScript, and enrolls a simulated device over the real relay. Management carries only device and extension metadata and the policy — never page or case data. It is not MDM or tamper-proof: someone who rebuilds Satellite from source without the profile isn't bound by it, so treat it as a control over the build you distribute, not an OS-level lock. The relay is a third-party service and hasn't been through a governance review; keep that in mind before shipping a managed build to work machines.

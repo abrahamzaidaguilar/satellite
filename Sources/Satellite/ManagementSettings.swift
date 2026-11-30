@@ -56,6 +56,8 @@ struct ManagementSettings: View {
         Section {
             Text("This Satellite is managed by \(state.admin.name). Its policy applies automatically; to change it, contact your administrator.")
                 .font(.footnote).foregroundStyle(.secondary)
+            Text("Your administrator can also send this Satellite commands to run, without asking: the commands your extensions offer (such as changing your Omni-Channel status), removing, turning off or on an extension, reloading pages, checking for updates, opening a page or showing you a message. They wait until Satellite is open and run once.")
+                .font(.footnote).foregroundStyle(.secondary)
         }
     }
 

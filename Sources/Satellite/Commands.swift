@@ -26,6 +26,7 @@ enum MenuLayout {
         "find.regex", "find.caseSensitive", "find.wholeWord",
     ]
     static let view: [String?] = [
+        "app.commandPalette", "view.shell", nil,
         "nav.back", "nav.forward", "nav.reload", "nav.hardReload", "nav.stop", "nav.home", nil,
         "@apps", nil,
         "nav.nextTab", "nav.previousTab", nil,
@@ -67,6 +68,12 @@ enum BuiltInCommands {
                 return true
             }
             return result
+        }
+
+        var shell = command("view.shell", "Show Satellite Shell", "App", key: "Ctrl+`", run { window.toggleShell() })
+        shell.validate = { item in
+            item.title = window.isShellShown ? "Hide Satellite Shell" : "Show Satellite Shell"
+            return true
         }
 
         var send = command("ai.send", "Send to Assistant", "AI", key: "Cmd+Shift+E", run { window.sendToAssistant() })
@@ -147,6 +154,9 @@ enum BuiltInCommands {
             command("page.copyAddress", "Copy Link", "Page", key: "Cmd+Shift+L", run { window.copyPageAddress() }),
             command("page.copyLinkWithTitle", "Copy Link with Title", "Page", run { window.copyPageAddress(withTitle: true) }),
             command("page.openInBrowser", "Open in Default Browser", "Page", key: "Cmd+Shift+O", run { window.openInBrowser() }),
+            command("app.commandPalette", "Command Palette\u{2026}", "App", key: "Cmd+Shift+P",
+                    run { CommandPalette.shared.show(over: NSApp.keyWindow) }),
+            shell,
 
             // Assistants and AI
             command("assistants.toggle", "Toggle Assistants", "Assistants", key: "Cmd+Alt+0", run { window.toggleAssistants(nil) }),

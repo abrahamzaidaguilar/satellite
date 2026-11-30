@@ -1,5 +1,4 @@
 import AppKit
-import WebKit
 
 // MARK: - Settings
 
@@ -42,16 +41,17 @@ enum SnapshotTextMode: String, CaseIterable {
 
 /// Remembers every frame of every web view, so a snapshot can reach frames of other sites too.
 ///
-/// A small script in each frame (in a private content world, so pages can't call it) tells us the frame exists.
-/// WebKit gives the message's `WKFrameInfo`, which is what lets us run code inside that exact frame later.
+/// A small script in each frame (in a private content world, so pages can't call it) tells us the frame exists and
+/// where it sits. The browser reports which frame the message came from (`FrameInfo`), which is what lets us run
+/// code inside that exact frame later, also in frames of other sites.
 @MainActor
-final class FrameRegistry: NSObject, WKScriptMessageHandler {
+final class FrameRegistry: NSObject, ScriptMessageHandler {
     static let shared = FrameRegistry()
     static let handlerName = "satelliteFrame"
-    static let world = WKContentWorld.world(name: "satellite.frames")
+    static let world = ContentWorld.world(name: "satellite.frames")
 
     struct Record {
-        let info: WKFrameInfo
+        let info: FrameInfo
         let path: [Int]
         let url: String
     }
@@ -60,15 +60,19 @@ final class FrameRegistry: NSObject, WKScriptMessageHandler {
         var records: [String: Record] = [:]
     }
 
-    private let tables = NSMapTable<WKWebView, Table>.weakToStrongObjects()
+    private let tables = NSMapTable<WebView, Table>.weakToStrongObjects()
 
-    func install(into controller: WKUserContentController) {
+    func install(into controller: UserContentController) {
         controller.removeScriptMessageHandler(forName: Self.handlerName, contentWorld: Self.world)
         controller.add(self, contentWorld: Self.world, name: Self.handlerName)
-        controller.addUserScript(WKUserScript(source: Self.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: Self.world))
+        controller.addUserScript(UserScript(source: Self.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: Self.world))
     }
 
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    nonisolated func userContentController(_ userContentController: UserContentController, didReceive message: ScriptMessage) {
+        MainActor.assumeIsolated { record(message) }
+    }
+
+    private func record(_ message: ScriptMessage) {
         guard let webView = message.webView, let body = message.body as? [String: Any],
               let path = (body["path"] as? [NSNumber])?.map(\.intValue), let url = body["url"] as? String else { return }
         let table = tables.object(forKey: webView) ?? Table()
@@ -77,12 +81,12 @@ final class FrameRegistry: NSObject, WKScriptMessageHandler {
     }
 
     /// The frames known for `webView`, main frame first, in document order.
-    func frames(of webView: WKWebView) -> [Record] {
+    func frames(of webView: WebView) -> [Record] {
         (tables.object(forKey: webView)?.records.values.filter { $0.info.webView === webView } ?? [])
             .sorted { $0.path.lexicographicallyPrecedes($1.path) }
     }
 
-    func forget(_ webView: WKWebView, path: [Int]) {
+    func forget(_ webView: WebView, path: [Int]) {
         tables.object(forKey: webView)?.records[path.map(String.init).joined(separator: ".")] = nil
     }
 
@@ -101,7 +105,7 @@ final class FrameRegistry: NSObject, WKScriptMessageHandler {
           }
           return parts;
         };
-        window.webkit.messageHandlers.satelliteFrame.postMessage({ path: path(), url: location.href });
+        window.__satelliteHandlers.satelliteFrame.postMessage({ path: path(), url: location.href });
       } catch (error) {}
     })();
     """#
@@ -145,7 +149,7 @@ enum PageSnapshot {
     }
 
     /// Captures the page shown in `webView`, including its frames, as a Markdown document.
-    static func capture(_ webView: WKWebView, options: Options = Options()) async throws -> String {
+    static func capture(_ webView: WebView, options: Options = Options()) async throws -> String {
         guard webView.url != nil else { throw PageSnapshotError("There is no page to capture yet.") }
 
         let main = try await collect(in: webView, frame: nil, options: options, budget: options.mainBudget)
@@ -163,7 +167,7 @@ enum PageSnapshot {
         return compose(main: main, frames: children.filter { !$0.withinMissing }, options: options)
     }
 
-    private static func collect(in webView: WKWebView, frame: WKFrameInfo?, options: Options, budget: Int) async throws -> Captured {
+    private static func collect(in webView: WebView, frame: FrameInfo?, options: Options, budget: Int) async throws -> Captured {
         let arguments: [String: Any] = ["options": [
             "text": options.text.rawValue, "budget": budget, "interactiveLimit": options.interactiveLimit,
             // A frame's controls and text share its (smaller) budget, so many frames can't crowd the answer.

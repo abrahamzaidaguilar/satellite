@@ -1,4 +1,4 @@
-import WebKit
+import AppKit
 
 struct PageInteractionError: LocalizedError {
     let errorDescription: String?
@@ -30,7 +30,7 @@ enum PageInteraction {
         var errorDescription: String? { "Frame \(path) isn\u{2019}t on the page any more (it may have reloaded). Read the page again for current selectors." }
     }
 
-    static func target(_ selector: String, in webView: WKWebView) throws -> Target {
+    static func target(_ selector: String, in webView: WebView) throws -> Target {
         let trimmed = selector.trimmingCharacters(in: .whitespaces)
         guard trimmed.hasPrefix("frame:"), let split = trimmed.range(of: ">>") else { return Target(frame: nil, selector: trimmed) }
         let pathText = trimmed[trimmed.index(trimmed.startIndex, offsetBy: 6)..<split.lowerBound].trimmingCharacters(in: .whitespaces)
@@ -47,7 +47,7 @@ enum PageInteraction {
 
     /// Clicks the element `selector` resolves to, or, if that isn't a control, the first control inside it (as
     /// clicking a cell clicks its link). Nil if nothing matched.
-    static func click(_ webView: WKWebView, selector: String) async throws -> Clicked? {
+    static func click(_ webView: WebView, selector: String) async throws -> Clicked? {
         let target = try target(selector, in: webView)
         let result = try await run(clickScript, in: webView, frame: target.frame, arguments: ["selector": target.selector])
         guard result["found"] as? Bool == true else { return nil }
@@ -56,13 +56,13 @@ enum PageInteraction {
 
     /// Replaces the content of the field (or contenteditable element) `selector` resolves to with `text`, then,
     /// with `pressEnter`, dispatches an Enter key and submits its form if it has one. Returns whether it was found.
-    static func type(_ webView: WKWebView, selector: String, text: String, pressEnter: Bool) async throws -> Bool {
+    static func type(_ webView: WebView, selector: String, text: String, pressEnter: Bool) async throws -> Bool {
         let target = try target(selector, in: webView)
         let result = try await run(typeScript, in: webView, frame: target.frame, arguments: ["selector": target.selector, "text": text, "pressEnter": pressEnter])
         return result["found"] as? Bool ?? false
     }
 
-    private static func run(_ script: String, in webView: WKWebView, frame: FrameRegistry.Record?, arguments: [String: Any]) async throws -> [String: Any] {
+    private static func run(_ script: String, in webView: WebView, frame: FrameRegistry.Record?, arguments: [String: Any]) async throws -> [String: Any] {
         guard webView.url != nil else { throw PageInteractionError("There is no page to act on yet.") }
         let value: Any? = try await withThrowingTaskGroup(of: Any?.self) { group in
             group.addTask { @MainActor in try await webView.callAsyncJavaScript(script, arguments: arguments, in: frame?.info, contentWorld: .page) }

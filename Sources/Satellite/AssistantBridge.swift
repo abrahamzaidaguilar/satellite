@@ -1,5 +1,5 @@
 import AppKit
-import WebKit
+import CEFKit
 
 // MARK: - What is sent
 
@@ -34,7 +34,7 @@ struct AssistantPayload: Equatable {
 /// The text selected on a page, in the page itself, a text field, or any of its frames.
 @MainActor
 enum PageSelection {
-    static let world = WKContentWorld.world(name: "satellite.selection")
+    static let world = ContentWorld.world(name: "satellite.selection")
 
     private static let script = """
     const selection = window.getSelection();
@@ -51,8 +51,8 @@ enum PageSelection {
     """
 
     /// The first non-empty selection: the page's, then its frames' in document order. Empty if nothing is selected.
-    static func text(in webView: WKWebView) async -> String {
-        let frames: [(WKFrameInfo?, [Int])] = [(nil, [])]
+    static func text(in webView: WebView) async -> String {
+        let frames: [(FrameInfo?, [Int])] = [(nil, [])]
             + FrameRegistry.shared.frames(of: webView).filter { !$0.path.isEmpty }.map { ($0.info, $0.path) }
         for (frame, path) in frames {
             do {
@@ -77,7 +77,7 @@ enum PageSelection {
 /// content world, so the site's own scripts can't call it.
 @MainActor
 enum AssistantComposer {
-    static let world = WKContentWorld.world(name: "satellite.assistant")
+    static let world = ContentWorld.world(name: "satellite.assistant")
 
     /// Longer text is not typed in (a long insert can stall the page); it goes to the clipboard instead.
     nonisolated static let typedLimit = 100_000
@@ -98,15 +98,15 @@ enum AssistantComposer {
     }
 
     /// Whether the page shows a message box yet.
-    static func hasComposer(_ webView: WKWebView, hints: [String: [String]] = hints) async -> Bool {
+    static func hasComposer(_ webView: WebView, hints: [String: [String]] = hints) async -> Bool {
         await run(text: nil, in: webView, hints: hints).found
     }
 
-    static func insert(_ text: String, into webView: WKWebView, hints: [String: [String]] = hints) async -> Result {
+    static func insert(_ text: String, into webView: WebView, hints: [String: [String]] = hints) async -> Result {
         await run(text: text, in: webView, hints: hints)
     }
 
-    private static func run(text: String?, in webView: WKWebView, hints: [String: [String]]) async -> Result {
+    private static func run(text: String?, in webView: WebView, hints: [String: [String]]) async -> Result {
         let arguments: [String: Any] = ["text": text ?? NSNull(), "hints": hints, "typedLimit": typedLimit]
         guard let value = try? await webView.callAsyncJavaScript(script, arguments: arguments, in: nil, contentWorld: world) as? [String: Any] else {
             return Result(found: false, inserted: false, method: nil, reason: "the page didn\u{2019}t answer")
@@ -404,14 +404,54 @@ final class AssistantSender {
 
 // MARK: - The right-click menu
 
-/// A web view that lets Satellite add to its right-click menu.
-final class SatelliteWebView: WKWebView {
-    weak var pane: WebPane?
-    @MainActor static var menuExtender: ((SatelliteWebView, NSMenu) -> Void)?
+/// A page's right-click menu: Chromium's own items (Back, Copy, Inspect...), shown as a native menu, with whatever
+/// Satellite adds (`extender`) on top.
+@MainActor
+enum PageContextMenu {
+    /// What Satellite adds to a page's menu (the assistants), given the menu and what was right-clicked.
+    static var extender: ((WebView, NSMenu, SATContextMenuRequest) -> Void)?
 
-    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
-        super.willOpenMenu(menu, with: event)
-        Self.menuExtender?(self, menu)
+    /// Chromium's command for Inspect Element (IDC_CONTENT_CONTEXT_INSPECTELEMENT), which is answered here.
+    private static let inspectCommand = 50162
+
+    static func show(_ request: SATContextMenuRequest, in webView: WebView, pane: WebPane, completion: @escaping (Int) -> Void) {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        var chosen = -1
+        func add(_ entries: [SATMenuEntry], to menu: NSMenu) {
+            for entry in entries {
+                if entry.isSeparator {
+                    if let last = menu.items.last, !last.isSeparatorItem { menu.addItem(.separator()) }
+                    continue
+                }
+                let commandID = entry.commandID
+                let item = ClosureMenuItem(title: entry.title) {
+                    if commandID == inspectCommand { webView.showInspector() } else { chosen = commandID }
+                }
+                item.isEnabled = entry.isEnabled
+                item.state = entry.isChecked ? .on : .off
+                if let submenu = entry.submenu {
+                    let holder = NSMenu()
+                    holder.autoenablesItems = false
+                    add(submenu, to: holder)
+                    item.submenu = holder
+                }
+                menu.addItem(item)
+            }
+            while menu.items.last?.isSeparatorItem == true { menu.removeItem(at: menu.items.count - 1) }
+        }
+        add(request.entries, to: menu)
+        if !menu.items.contains(where: { $0.title == "Inspect" || $0.title == "Inspect Element" }) {
+            if !menu.items.isEmpty { menu.addItem(.separator()) }
+            menu.addItem(ClosureMenuItem(title: "Inspect Element") { webView.showInspector() })
+        }
+        extender?(webView, menu, request)
+
+        // `request.location` is in the browser's (top-left origin) coordinates; WebView isn't flipped.
+        let point = NSPoint(x: request.location.x, y: webView.bounds.height - request.location.y)
+        menu.popUp(positioning: nil, at: point, in: webView)
+        // popUp returns once the menu closes; a chosen closure has run by then.
+        completion(chosen)
     }
 }
 
@@ -432,13 +472,11 @@ final class ClosureMenuItem: NSMenuItem {
 }
 
 enum AssistantContextMenu {
-    /// WebKit's Copy item, which it only shows when text is selected.
-    static let copyIdentifier = "WKMenuItemIdentifierCopy"
-
     /// Puts "Ask <assistant> About This" (and the other assistants) at the top of a page's menu when text is selected.
     /// Pages of the assistants themselves don't get it.
-    static func extend(_ menu: NSMenu, isAssistantPage: Bool, assistants: [SidebarItem], preferredID: String?, ask: @escaping (String) -> Void) {
-        guard !isAssistantPage, menu.items.contains(where: { $0.identifier?.rawValue == copyIdentifier }),
+    static func extend(_ menu: NSMenu, hasSelection: Bool, isAssistantPage: Bool, assistants: [SidebarItem], preferredID: String?,
+                       ask: @escaping (String) -> Void) {
+        guard !isAssistantPage, hasSelection,
               let primary = assistants.first(where: { $0.id == preferredID }) ?? assistants.first else { return }
         var entries: [NSMenuItem] = [ClosureMenuItem(title: "Ask \(primary.name) About This") { ask(primary.id) }]
         let others = assistants.filter { $0.id != primary.id }

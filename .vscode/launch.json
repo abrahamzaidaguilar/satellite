@@ -19,6 +19,26 @@
             "target": "Satellite",
             "configuration": "release",
             "preLaunchTask": "swift: Build Release Satellite"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:satellite}",
+            "name": "Debug SatelliteHelper",
+            "target": "SatelliteHelper",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug SatelliteHelper"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:satellite}",
+            "name": "Release SatelliteHelper",
+            "target": "SatelliteHelper",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release SatelliteHelper"
         }
     ]
 }

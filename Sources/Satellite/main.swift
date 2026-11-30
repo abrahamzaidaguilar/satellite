@@ -1,4 +1,5 @@
 import AppKit
+import CEFKit
 
 // A tiny MCP server over stdio for an agent's config to spawn, relaying to the already-running app; see MCPBridge.
 if CommandLine.arguments.dropFirst().contains("--mcp-stdio") {
@@ -22,8 +23,18 @@ if let index = CommandLine.arguments.firstIndex(of: "--enroll") {
     RunLoop.main.run()
 }
 
+// The web engine (Chromium) runs the app's event loop. The application object must exist before it starts.
 let app = SatelliteApplication.shared
+guard WebEngine.start() else {
+    let alert = NSAlert()
+    alert.messageText = "Satellite can\u{2019}t start its web engine"
+    alert.informativeText = "The Chromium Embedded Framework is missing or damaged. Reinstall Satellite. (For a development build, run scripts/fetch-cef.sh and build with scripts/bundle.sh: `swift run` alone can\u{2019}t load the framework.)"
+    alert.runModal()
+    exit(1)
+}
 let delegate = AppDelegate()
 app.delegate = delegate
 app.setActivationPolicy(.regular)
-app.run()
+SATCEF.runMessageLoop()
+MainActor.assumeIsolated { delegate.prepareToQuit() }
+SATCEF.shutdown()

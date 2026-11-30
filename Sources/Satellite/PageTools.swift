@@ -1,5 +1,4 @@
 import AppKit
-import WebKit
 
 // MARK: - Zoom
 
@@ -56,19 +55,8 @@ extension WebPane {
 
 extension WebPane {
     func printPage(in window: NSWindow?) {
-        let info = NSPrintInfo.shared.copy() as? NSPrintInfo ?? NSPrintInfo.shared
-        info.horizontalPagination = .fit
-        info.isVerticallyCentered = false
-        let operation = webView.printOperation(with: info)
-        // The operation lays the page out in this view, which is empty (and prints blank) until it has a size.
-        operation.view?.frame = NSRect(origin: .zero, size: info.paperSize)
-        operation.showsPrintPanel = true
-        operation.showsProgressPanel = true
-        if let window {
-            operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
-        } else {
-            operation.run()
-        }
+        // Chromium runs its own print dialog (the system one, with a PDF/preview path) for the page.
+        webView.printPage()
     }
 }
 

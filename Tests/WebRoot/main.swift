@@ -1,10 +1,10 @@
 // Checks for extension pages (web_root served at satellite-ext://<id>/), run by scripts/test-webroot.sh: compiled with
 // the whole app module and run as a background accessory process against a throwaway SATELLITE_HOME. No network.
 import AppKit
-import WebKit
 
 let app = SatelliteApplication.shared
 app.setActivationPolicy(.accessory)
+WebEngine.startForChecks()
 var failures = 0
 func check(_ ok: Bool, _ what: String) { print(ok ? "PASS: \(what)" : "FAIL: \(what)"); if !ok { failures += 1 } }
 func pump(_ s: Double) { RunLoop.main.run(until: Date().addingTimeInterval(s)) }
@@ -76,14 +76,14 @@ try! Data("""
     await new Promise((res, rej) => { const r = indexedDB.open('t', 1); r.onupgradeneeded = () => r.result.createObjectStore('s'); r.onsuccess = res; r.onerror = () => rej(r.error); });
     out.idb = 'ok';
   } catch (e) { out.idb = String(e); }
-  window.webkit.messageHandlers.result.postMessage(JSON.stringify(out));
+  window.__satelliteHandlers.result.postMessage(JSON.stringify(out));
 })();
 </script>
 """.utf8).write(to: www.appendingPathComponent("index.html"))
 
-final class Collector: NSObject, WKScriptMessageHandler {
+final class Collector: NSObject, ScriptMessageHandler {
     var messages: [String] = []
-    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) { messages.append(m.body as? String ?? "") }
+    func userContentController(_ c: UserContentController, didReceive m: ScriptMessage) { messages.append(m.body as? String ?? "") }
 }
 
 MainActor.assumeIsolated {
@@ -91,24 +91,24 @@ MainActor.assumeIsolated {
     check(ExtensionManager.shared.info("pages-test")?.manifest?.webRoot == "www", "the test extension loads with its web_root")
 
     let collector = Collector()
-    func makeView() -> WKWebView {
-        let config = WebEnvironment.makeConfiguration()
-        config.userContentController = WKUserContentController()
-        config.userContentController.add(collector, name: "result")
-        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 200, height: 200), configuration: config)
+    let controller = UserContentController()
+    controller.add(collector, contentWorld: .page, name: "result")
+    func makeView() -> WebView {
+        let view = WebView(userContentController: controller)
+        view.frame = NSRect(x: 0, y: 0, width: 200, height: 200)
         let window = NSWindow(contentRect: NSRect(x: -9000, y: -9000, width: 200, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = view
         window.orderFrontRegardless()
         return view
     }
-    func waitForMessage(_ seconds: Double = 10) -> [String: Any]? {
+    func waitForMessage(_ seconds: Double = 30) -> [String: Any]? {
         let start = collector.messages.count
         let deadline = Date().addingTimeInterval(seconds)
         while collector.messages.count == start, Date() < deadline { pump(0.1) }
         guard collector.messages.count > start, let data = collector.messages.last?.data(using: .utf8) else { return nil }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
-    func bodyText(_ view: WKWebView) -> String {
+    func bodyText(_ view: WebView) -> String {
         var text = ""
         var done = false
         view.evaluateJavaScript("document.body ? document.body.innerText : ''") { value, _ in text = value as? String ?? ""; done = true }
@@ -137,16 +137,20 @@ MainActor.assumeIsolated {
     // Another origin can't use an extension's files.
     let other = makeView()
     other.loadHTMLString("""
-    <img src="satellite-ext://pages-test/pixel.png" onload="webkit.messageHandlers.result.postMessage('{&quot;img&quot;:&quot;loaded&quot;}')"
-         onerror="webkit.messageHandlers.result.postMessage('{&quot;img&quot;:&quot;refused&quot;}')">
+    <img src="satellite-ext://pages-test/pixel.png" onload="__satelliteHandlers.result.postMessage('{&quot;img&quot;:&quot;loaded&quot;}')"
+         onerror="__satelliteHandlers.result.postMessage('{&quot;img&quot;:&quot;refused&quot;}')">
     """, baseURL: URL(string: "https://example.com/")!)
-    check(waitForMessage()?["img"] as? String == "refused", "a website can't load an extension's files")
+    check(waitForMessage(20)?["img"] as? String == "refused", "a website can't load an extension's files")
 
-    // Another extension's page can't either.
-    view.loadHTMLString("""
-    <script>fetch('satellite-ext://pages-test/digits.bin').then(r => r.status, () => 'error')
-      .then(s => webkit.messageHandlers.result.postMessage(JSON.stringify({ status: s })));</script>
-    """, baseURL: URL(string: "satellite-ext://another-ext/")!)
+    // Another extension's page can't either. (Chromium can't put a document at a custom scheme's address without
+    // its server answering, so this is another extension's real address, which serves nothing: the page is the
+    // 404 text, and the script is run in it.)
+    view.load(URLRequest(url: URL(string: "satellite-ext://another-ext/")!))
+    pump(1.5)
+    view.evaluateJavaScript("""
+    fetch('satellite-ext://pages-test/digits.bin').then(r => r.status, () => 'error')
+      .then(s => __satelliteHandlers.result.postMessage(JSON.stringify({ status: s })));
+    """)
     let crossStatus = waitForMessage()?["status"]
     check(crossStatus as? Int == 403 || crossStatus as? String == "error", "another extension's page can't load them (\(crossStatus ?? "nil"))")
 

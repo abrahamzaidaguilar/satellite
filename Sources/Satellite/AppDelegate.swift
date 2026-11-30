@@ -1,8 +1,10 @@
 import AppKit
+import CEFKit
 
 /// The application object. It reads key presses before AppKit does, so shortcuts can be told apart exactly
-/// (see `ShortcutRegistry.intercept`).
-final class SatelliteApplication: NSApplication {
+/// (see `ShortcutRegistry.intercept`). `SATApplication` is what Chromium needs of it: it tracks event sending, and
+/// quitting closes every browser before the app ends (main.swift does the rest).
+final class SatelliteApplication: SATApplication {
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, ShortcutRegistry.shared.intercept(event) { return }
         super.sendEvent(event)
@@ -33,6 +35,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SettingsWindowController.shared.onReloadPages = { [weak controller] in controller?.reloadAllPages() }
         SettingsWindowController.shared.currentPageURL = { [weak controller] in controller?.currentPageURL }
         MCPBridge.shared.mainController = controller
+        SatelliteShell.shared.mainController = controller
+        SatelliteShell.shared.onClose = { [weak controller] in if controller?.isShellShown == true { controller?.toggleShell() } }
         MCPBridge.shared.applyMode()   // starts the MCP server unless an administrator has set mcp=off
         ManagementClient.shared.start()   // enrolls automatically if this build carries an admin profile
 
@@ -43,6 +47,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             closeTitle: { [weak self] in self?.closeTitle ?? "Close" })))
         shortcuts.frontWebView = { [weak controller] in
             guard let controller, controller.hasKeyWindow, let pane = controller.activePane, pane.didCreateView else { return nil }
+            return pane.webView
+        }
+        // Commands run from an agent or the palette, so Satellite's window needn't be in front: the page it shows is.
+        ExtensionCommands.shared.frontWebView = { [weak controller] in
+            guard let pane = controller?.currentWebsitePane, pane.didCreateView else { return nil }
             return pane.webView
         }
         syncSidebarShortcuts()
@@ -66,7 +75,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // The window closes but sessions stay alive; the Dock icon reopens it.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
-    func applicationWillTerminate(_ notification: Notification) { MCPBridge.shared.stop() }
+    /// Quitting closes the browsers and ends Chromium's message loop (SATApplication), so AppKit never sends
+    /// applicationWillTerminate; main.swift calls this once the loop has ended.
+    @MainActor func prepareToQuit() { MCPBridge.shared.stop() }
+
+    /// For tasks the administrator queues (ManagementTasks).
+    @MainActor func reloadAllPagesForAdmin() { mainController?.reloadAllPages() }
+    @MainActor func openForAdmin(_ url: URL) { mainController?.openForAdmin(url) }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         // The assistants can be open in a window of their own while the main window is closed.

@@ -68,6 +68,20 @@ jobs:
             echo "No MANAGEMENT_PROFILE secret; building an unmanaged Satellite."
           fi
 
+      # The web engine: CEF's binary distribution, pinned and SHA-1-checked by scripts/fetch-cef.sh (bundle.sh runs
+      # it too), whose C++ wrapper is built with cmake. Cached by the pinned version, so a release downloads the
+      # ~140 MB archive only when that version changes.
+      - name: Cache Chromium Embedded Framework
+        uses: actions/cache@v4
+        with:
+          path: Vendor/cef
+          key: cef-${{ runner.arch }}-${{ hashFiles('scripts/fetch-cef.sh') }}
+
+      - name: Fetch Chromium Embedded Framework
+        run: |
+          command -v cmake >/dev/null || brew install cmake
+          scripts/fetch-cef.sh
+
       - name: Build app
         env:
           VERSION: ${{ steps.version.outputs.version }}

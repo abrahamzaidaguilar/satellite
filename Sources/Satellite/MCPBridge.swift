@@ -123,11 +123,17 @@ final class MCPBridge {
         let action = request["action"] as? String ?? "read"
         let paneID = request["paneId"] as? String ?? ""
         let label = AppsModel.shared.config.assistants.first(where: { $0.id == paneID })?.name ?? "A command-line agent"
-        let kind: Kind = ["click", "type"].contains(action) ? .write : action == "screenshot" ? .screenshot : .read
+        let kind: Kind = ["click", "type"].contains(action) ? .write : action == "screenshot" ? .screenshot
+            : action == "runCommand" ? .command : .read
         switch MCPDefaults.currentMode {
         case .off: return ["ok": false, "error": "Satellite\u{2019}s MCP server is turned off by your administrator."]
         case .read where kind == .write: return ["ok": false, "error": "Writing to pages is turned off by your administrator; reading is still allowed."]
+        case .read where kind == .command: return ["ok": false, "error": "Running extension commands is turned off by your administrator (read-only mode); reading is still allowed."]
         default: break
+        }
+        // The list of commands holds no page content (only what extensions offer), so it needs no approval.
+        if action == "listCommands" {
+            return ["ok": true, "text": ExtensionCommands.shared.listing(forAgents: true)]
         }
         let trustID = "\(kind.trustPrefix):\(paneID)"
         if !trust.isTrusted(trustID) {
@@ -139,6 +145,11 @@ final class MCPBridge {
             switch action {
             case "list":
                 return ["ok": true, "text": Self.listing(controller.openPages(), groups: controller.satelliteGroups, front: controller.currentWebsitePane)]
+            case "runCommand":
+                let id = request["id"] as? String ?? ""
+                let arguments = request["arguments"] as? [String: Any] ?? [:]
+                let result = try await ExtensionCommands.shared.run(id, arguments: arguments, caller: .agent)
+                return ["ok": true, "text": Self.fitted(ExtensionCommands.text(of: result), note: "The rest of the command\u{2019}s result didn\u{2019}t fit.")]
             case "screenshot":
                 let shot = try await AppScreenshot.capture()
                 return ["ok": true, "text": shot.caption, "image": shot.data.base64EncodedString(), "mimeType": shot.mimeType]
@@ -326,19 +337,25 @@ final class MCPBridge {
     }
 
     enum Kind {
-        case read, write, screenshot
+        case read, write, screenshot, command
         // The read key changes whenever what reading shares grows (from the page in front to every open page, then
         // from interface labels to all page text by default), so an approval given for less isn't silently
         // stretched to cover more: the agent is asked once again, under the new wording. A screenshot shows more
         // than reading (terminals, settings, every dialog, whatever the page-text setting), so it's asked apart.
         var trustPrefix: String {
-            switch self { case .read: return "mcp-read-text"; case .write: return "mcp-write"; case .screenshot: return "mcp-screenshot" }
+            switch self {
+            case .read: return "mcp-read-text"
+            case .write: return "mcp-write"
+            case .screenshot: return "mcp-screenshot"
+            case .command: return "mcp-command"
+            }
         }
         var declinedVerb: String {
             switch self {
             case .read: return "read pages open in Satellite"
             case .write: return "click and type on the page in front"
             case .screenshot: return "take screenshots of Satellite"
+            case .command: return "run extension commands"
             }
         }
     }
@@ -352,6 +369,12 @@ final class MCPBridge {
         case .screenshot:
             alert.messageText = "Let \(label) take screenshots of Satellite?"
             alert.informativeText = "\(label) is a command-line agent asking, through Satellite\u{2019}s local MCP server, to take screenshots of Satellite\u{2019}s windows as they look at that moment: the page shown, the sidebar, any open dialog, menu or popover, and Terminal panes and Settings if they\u{2019}re showing. Everything visible is in the picture, whatever Settings > General > Page text for agents says, and pages can hold customer data, so only allow agents approved for it. Other apps\u{2019} windows are never included."
+        case .command:
+            alert.messageText = "Let \(label) run your extensions\u{2019} commands?"
+            let names = Set(ExtensionCommands.shared.commands.filter(\.agents).map(\.owner))
+                .map { ExtensionManager.shared.info($0)?.displayName ?? $0 }.sorted()
+            let which = names.isEmpty ? "" : " (now: \(names.joined(separator: ", ")))"
+            alert.informativeText = "\(label) is a command-line agent asking, through Satellite\u{2019}s local MCP server, to run the commands your extensions offer\(which) \u{2014} such as changing your Omni-Channel status \u{2014} and read what they return. Commands act as you and can change things, including in Salesforce. Allowed with \u{201C}Don\u{2019}t ask again\u{201D}, it can run any of them, including ones extensions add later, without asking. Only allow agents you trust with that."
         case .write:
             alert.messageText = "Let \(label) click and type on the page in front?"
             alert.informativeText = "\(label) is a command-line agent asking, through Satellite\u{2019}s local MCP server, to click and type on whichever page is in front in Satellite \u{2014} which can submit forms and change data, including in Salesforce. Allowed, it can act anywhere on that page; with \u{201C}Don\u{2019}t ask again\u{201D}, on whatever page is in front from now on, in any app, without asking. Only allow agents you trust with that."

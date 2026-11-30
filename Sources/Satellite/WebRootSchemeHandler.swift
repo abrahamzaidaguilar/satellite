@@ -1,5 +1,5 @@
+import CEFKit
 import Foundation
-import WebKit
 
 /// Serves an extension's `web_root` folder at `satellite-ext://<extension id>/<path>`, so a sidebar item can open a
 /// page the extension ships (a web app, a WebAssembly game) without a server.
@@ -7,11 +7,11 @@ import WebKit
 /// - Only enabled, healthy extensions with a `web_root` are served, and only files inside that folder (symlinks that
 ///   lead out of it are refused).
 /// - Only pages of the same extension can load its files: a website, or another extension's page, gets 403. The
-///   page itself is the request whose main document is its own URL.
+///   page a request belongs to is the browser's own record of its frame, not something the page says.
 /// - The origin (`satellite-ext://<id>`) is a secure context with its own IndexedDB and localStorage, kept across
 ///   launches. It has no `satellite` API.
 /// - Files are streamed in chunks off the main thread; single byte ranges are supported for media.
-final class WebRootSchemeHandler: NSObject, WKURLSchemeHandler {
+final class WebRootSchemeHandler: NSObject, SATSchemeHandler {
     static let scheme = "satellite-ext"
     static let shared = WebRootSchemeHandler()
 
@@ -28,43 +28,31 @@ final class WebRootSchemeHandler: NSObject, WKURLSchemeHandler {
         "woff": "font/woff", "woff2": "font/woff2", "ttf": "font/ttf", "otf": "font/otf",
     ]
 
-    /// Tasks WebKit stopped (the page went away); reading stops for them. Main thread only.
-    private var stopped = Set<ObjectIdentifier>()
-    /// Concurrent, so a big file (a game's .wasm) doesn't hold up the others a page fetches at the same time.
-    private let queue = DispatchQueue(label: "satellite.webroot", qos: .userInitiated, attributes: .concurrent)
-
     static func url(extensionID id: String, path: String = "") -> URL? {
         URL(string: "\(scheme)://\(id)/\(path)")
     }
 
-    // MARK: WKURLSchemeHandler
+    // MARK: SATSchemeHandler
 
-    func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
-        stopped.remove(ObjectIdentifier(task))
-        let request = task.request
-        guard let url = request.url, let id = url.host?.lowercased() else { return fail(task, 400, "Bad address") }
+    /// Called on a background thread for every request.
+    func start(_ task: SATSchemeTask) {
+        guard let url = URL(string: task.url), let id = url.host?.lowercased() else { return fail(task, 400, "Bad address") }
 
         // Only the extension's own pages: the page itself, or something it loads.
-        guard let main = request.mainDocumentURL, main.scheme?.lowercased() == Self.scheme, main.host?.lowercased() == id else {
+        guard let main = URL(string: task.mainDocumentURL), main.scheme?.lowercased() == Self.scheme, main.host?.lowercased() == id else {
             return fail(task, 403, "Only \(id)'s own pages can load this")
         }
-        guard let file = resolve(id: id, path: url.path) else { return fail(task, 404, "Not found") }
+        // The extension list belongs to the main thread.
+        let file = DispatchQueue.main.sync { resolve(id: id, path: url.path) }
+        guard let file else { return fail(task, 404, "Not found") }
 
-        let method = request.httpMethod?.uppercased() ?? "GET"
-        let range = request.value(forHTTPHeaderField: "Range")
-        let identifier = ObjectIdentifier(task)
-        queue.async { [weak self] in
-            self?.serve(file, url: url, method: method, range: range, task: task, identifier: identifier)
-        }
-    }
-
-    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
-        stopped.insert(ObjectIdentifier(task))
+        let range = task.headers.first { $0.key.lowercased() == "range" }?.value
+        serve(file, method: task.method.uppercased(), range: range, task: task)
     }
 
     // MARK: Files
 
-    /// The file `path` names inside the extension's web root, if it's there and allowed.
+    /// The file `path` names inside the extension's web root, if it's there and allowed. Main thread.
     private func resolve(id: String, path: String) -> URL? {
         guard let info = ExtensionManager.shared.info(id), info.isEnabled, info.error == nil,
               let webRoot = info.manifest?.webRoot else { return nil }
@@ -86,11 +74,10 @@ final class WebRootSchemeHandler: NSObject, WKURLSchemeHandler {
         return candidate
     }
 
-    /// Runs on `queue`. Every call into the task happens on the main thread, where WebKit started it.
-    private func serve(_ file: URL, url: URL, method: String, range: String?, task: WKURLSchemeTask, identifier: ObjectIdentifier) {
+    private func serve(_ file: URL, method: String, range: String?, task: SATSchemeTask) {
         guard let handle = try? FileHandle(forReadingFrom: file),
               let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.intValue else {
-            return DispatchQueue.main.async { self.fail(task, 404, "Not found") }
+            return fail(task, 404, "Not found")
         }
         defer { try? handle.close() }
 
@@ -99,54 +86,43 @@ final class WebRootSchemeHandler: NSObject, WKURLSchemeHandler {
         var status = 200
         if let range {
             guard let bounds = Self.parseRange(range, size: size) else {
-                let headers = ["Content-Range": "bytes */\(size)"]
-                return DispatchQueue.main.async { self.fail(task, 416, "Range not satisfiable", headers: headers) }
+                return fail(task, 416, "Range not satisfiable", headers: ["Content-Range": "bytes */\(size)"])
             }
             (start, end, status) = (bounds.lowerBound, bounds.upperBound, 206)
         }
         let length = max(0, end - start + 1)
 
         var headers = [
-            "Content-Type": Self.types[file.pathExtension.lowercased()] ?? "application/octet-stream",
-            "Content-Length": String(length),
             "Accept-Ranges": "bytes",
             // Saving a file and reloading shows the new version.
             "Cache-Control": "no-cache",
+            // HEAD sends no body, so the length it reports is set here rather than counted from what is sent.
+            "Content-Length": String(length),
         ]
         if status == 206 { headers["Content-Range"] = "bytes \(start)-\(end)/\(size)" }
-        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
+        let type = Self.types[file.pathExtension.lowercased()] ?? "application/octet-stream"
+        let sendsBody = method != "HEAD" && length > 0
+        // The body's length when there is one; -1 (unknown) for HEAD, so Chromium keeps the Content-Length above.
+        task.respond(withStatus: status, statusText: status == 206 ? "Partial Content" : "OK", mimeType: Self.mimeType(type),
+                     headers: headers, length: sendsBody ? Int64(length) : (method == "HEAD" ? -1 : 0))
+        guard sendsBody else { return task.finish() }
 
-        var alive = true
-        DispatchQueue.main.sync {
-            alive = !self.stopped.contains(identifier)
-            if alive { task.didReceive(response) }
-        }
-        guard alive else { return }
-
-        if method != "HEAD" && length > 0 {
-            do {
-                try handle.seek(toOffset: UInt64(start))
-                var remaining = length
-                while remaining > 0 {
-                    guard let chunk = try handle.read(upToCount: min(Self.chunkSize, remaining)), !chunk.isEmpty else { break }
-                    remaining -= chunk.count
-                    DispatchQueue.main.sync {
-                        alive = !self.stopped.contains(identifier)
-                        if alive { task.didReceive(chunk) }
-                    }
-                    guard alive else { return }
-                }
-            } catch {
-                return DispatchQueue.main.async {
-                    guard !self.stopped.contains(identifier) else { return }
-                    task.didFailWithError(error)
-                }
+        do {
+            try handle.seek(toOffset: UInt64(start))
+            var remaining = length
+            while remaining > 0, !task.isCancelled {
+                guard let chunk = try handle.read(upToCount: min(Self.chunkSize, remaining)), !chunk.isEmpty else { break }
+                remaining -= chunk.count
+                task.append(chunk)
             }
-        }
-        DispatchQueue.main.async {
-            guard !self.stopped.contains(identifier) else { return }
-            task.didFinish()
-        }
+        } catch {}
+        task.finish()
+    }
+
+    /// CEF takes the MIME type and its charset separately; "text/html; charset=utf-8" is fine as a whole too, but
+    /// Chromium sniffs less when given the bare type.
+    private static func mimeType(_ type: String) -> String {
+        String(type.split(separator: ";").first ?? Substring(type)).trimmingCharacters(in: .whitespaces)
     }
 
     /// One range of `bytes=a-b`, `bytes=a-` or `bytes=-n`; nil when it can't be served.
@@ -165,14 +141,10 @@ final class WebRootSchemeHandler: NSObject, WKURLSchemeHandler {
         return end >= start ? start...end : nil
     }
 
-    private func fail(_ task: WKURLSchemeTask, _ status: Int, _ message: String, headers: [String: String] = [:]) {
-        guard let url = task.request.url else { return }
+    private func fail(_ task: SATSchemeTask, _ status: Int, _ message: String, headers: [String: String] = [:]) {
         let body = Data(message.utf8)
-        var fields = headers
-        fields["Content-Type"] = "text/plain; charset=utf-8"
-        fields["Content-Length"] = String(body.count)
-        task.didReceive(HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: fields)!)
-        task.didReceive(body)
-        task.didFinish()
+        task.respond(withStatus: status, statusText: message, mimeType: "text/plain", headers: headers, length: Int64(body.count))
+        task.append(body)
+        task.finish()
     }
 }

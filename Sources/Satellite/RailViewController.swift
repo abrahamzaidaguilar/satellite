@@ -20,6 +20,8 @@ final class RailButton: NSControl {
     private let compact: Bool
     private let iconView = NSImageView()
     private let label = NSTextField(labelWithString: "")
+    /// The name under the icon.
+    var title: String { label.stringValue }
     private let badgePill = NSView()
     private let badgeLabel = NSTextField(labelWithString: "")
 
@@ -162,7 +164,17 @@ final class RailViewController: NSViewController {
         self.orientation = orientation
         groupsButton = RailButton(title: "Groups", symbol: "square.grid.2x2", tooltip: "Tab Groups", badge: nil,
                                   compact: orientation == .horizontal)
+        shellButton = RailButton(title: "Shell", symbol: "chevron.left.forwardslash.chevron.right",
+                                 tooltip: "Satellite Shell  \u{2303}`", badge: nil, compact: orientation == .horizontal)
         super.init(nibName: nil, bundle: nil)
+        shellButton.isHidden = !ShellButtonSetting.isShown
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let hidden = !ShellButtonSetting.isShown
+                if self.shellButton.isHidden != hidden { self.shellButton.isHidden = hidden }
+            }
+        }
     }
 
     @available(*, unavailable)
@@ -172,6 +184,8 @@ final class RailViewController: NSViewController {
     var onOpenSettings: (() -> Void)?
     /// A fixed entry, like Settings: not an app, nothing to configure, always there.
     var onOpenGroups: (() -> Void)?
+    /// Shows or hides the Satellite shell. Its button can be turned off in Settings > General.
+    var onToggleShell: (() -> Void)?
     /// The right-click menu of an app, by id.
     var menuForApp: ((String) -> NSMenu?)?
 
@@ -180,10 +194,16 @@ final class RailViewController: NSViewController {
     private var selectedID: String?
     private let stack = NSStackView()
     private let groupsButton: RailButton
+    private let shellButton: RailButton
 
     /// Highlights Groups, while the list of groups or one group is shown (then no app is selected).
     func setGroupsSelected(_ selected: Bool) {
         groupsButton.isSelected = selected
+    }
+
+    /// Highlights Shell while the shell is open.
+    func setShellShown(_ shown: Bool) {
+        shellButton.isSelected = shown
     }
 
     override func loadView() {
@@ -198,19 +218,26 @@ final class RailViewController: NSViewController {
         let groups = groupsButton
         groups.target = self
         groups.action = #selector(groupsClicked)
+        let shell = shellButton
+        shell.target = self
+        shell.action = #selector(shellClicked)
 
         let settings = makeSettingsButton()
+        // Shell, Groups, Settings from the top; a hidden Shell takes no room, so Groups stays right above Settings.
+        let fixed = NSStackView(views: [shell, groups, settings])
+        fixed.orientation = .vertical
+        fixed.spacing = 4
+        fixed.alignment = .centerX
+        fixed.detachesHiddenViews = true
+        fixed.translatesAutoresizingMaskIntoConstraints = false
 
         root.addSubview(stack)
-        root.addSubview(groups)
-        root.addSubview(settings)
+        root.addSubview(fixed)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 8),
             stack.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            settings.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12),
-            settings.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            groups.bottomAnchor.constraint(equalTo: settings.topAnchor, constant: -4),
-            groups.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+            fixed.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12),
+            fixed.centerXAnchor.constraint(equalTo: root.centerXAnchor),
         ])
         view = root
     }
@@ -237,10 +264,14 @@ final class RailViewController: NSViewController {
         let groups = groupsButton
         groups.target = self
         groups.action = #selector(groupsClicked)
-        let trailing = NSStackView(views: [groups, makeSettingsButton()])
+        let shell = shellButton
+        shell.target = self
+        shell.action = #selector(shellClicked)
+        let trailing = NSStackView(views: [shell, groups, makeSettingsButton()])
         trailing.orientation = .horizontal
         trailing.spacing = 4
         trailing.alignment = .centerY
+        trailing.detachesHiddenViews = true
         trailing.translatesAutoresizingMaskIntoConstraints = false
         trailing.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -321,4 +352,15 @@ final class RailViewController: NSViewController {
     @objc private func groupsClicked() {
         onOpenGroups?()
     }
+
+    @objc private func shellClicked() {
+        onToggleShell?()
+    }
+}
+
+/// Settings > General > "Show the Satellite Shell button": the shell itself stays in the View menu, the command
+/// palette and on its shortcut either way.
+enum ShellButtonSetting {
+    static let key = "showShellButton"
+    static var isShown: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
 }

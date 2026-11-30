@@ -230,7 +230,7 @@ enum ExtensionScaffold {
         - **Share it.** Copy this folder into the store repository and push; its GitHub Action lists it. Delete the
           `.satellite` folder first if you like (it is only for your editor).
 
-        Reference: `satellite.storage`, `satellite.settings`, `satellite.ui`, `satellite.shortcuts`, `satellite.notify`, `satellite.openExternal`, `satellite.salesforce`, `satellite.relay`.
+        Reference: `satellite.storage`, `satellite.settings`, `satellite.ui`, `satellite.shortcuts`, `satellite.commands`, `satellite.notify`, `satellite.openExternal`, `satellite.salesforce`, `satellite.relay`.
 
         """
     }
@@ -325,6 +325,7 @@ enum ExtensionScaffold {
         | `open-external` | `satellite.openExternal` |
         | `ui` | `satellite.ui.apps` and `satellite.ui.assistants` (the sidebar and the assistants panel) |
         | `shortcuts` | `satellite.shortcuts` |
+        | `commands` | `satellite.commands` |
         | `salesforce` | `satellite.salesforce.query` (read-only SOQL) |
         | `case-assistant` | `satellite.caseAssistant` (don't use it for new work without asking; section 6) |
         | `relay` | `satellite.relay` channels |
@@ -407,6 +408,40 @@ enum ExtensionScaffold {
         await satellite.shortcuts.list();
         await satellite.shortcuts.unregister('copy-case');
         ```
+
+        ### Commands: `satellite.commands` (`commands`)
+
+        Named actions others can run: the user (command palette, Cmd+Shift+P, the Extensions menu, an optional
+        shortcut), agents through Satellite's MCP server (`list_commands`, `run_command`, after the user allows that
+        agent once), and other extensions. Prefer a command over a plain shortcut for anything worth doing from more
+        than a key: it takes arguments and returns a result. Up to 24 per extension; they are not counted against
+        the 12 shortcuts.
+
+        The handler gets the arguments (already checked against what you declared: a missing required argument, a
+        wrong type or a value outside `choices` never reaches it) and `{ caller }` (`'user'`, `'agent'` or
+        `'extension:<id>'`). What it returns (JSON) is the result; what it throws is the error. It runs once per call:
+        in the background script if there is one, otherwise in the page in front if this extension runs there,
+        otherwise in another open page it runs on. Each page you run on exposes the same commands again, which
+        is fine (the last one wins).
+
+        ```js
+        await satellite.commands.expose({
+          id: 'set-status', title: 'Set Omni-Channel status',
+          description: 'Changes your Omni-Channel status.',            // agents read this: say what it does
+          arguments: [{ name: 'status', type: 'string', required: true, choices: ['Available', 'Offline'] }],
+          shortcut: 'Ctrl+Alt+A',                                      // optional; runs it with no arguments
+          agents: true,                                                // false: only a person may run it
+        }, async ({ status }, { caller }) => {
+          await setStatus(status);
+          return { status };                                           // the result (JSON)
+        });
+        await satellite.commands.list();                              // every extension's: [{ id: 'ext/set-status', title, ... }]
+        await satellite.commands.run('other-ext/command', { ... });   // another extension's, by its full id
+        await satellite.commands.unexpose('set-status');
+        ```
+
+        A command run without arguments (palette, menu, shortcut) gets `{}`: give required arguments a sensible
+        default there, or ask the user in the page.
 
         ### Relay channels: `satellite.relay` (`relay`)
 
@@ -612,6 +647,43 @@ enum ExtensionScaffold {
       customized: boolean;
     }
 
+    interface SatelliteCommandArgument {
+      /** 1–40 letters, digits, ".", "-" or "_". */
+      name: string;
+      type?: 'string' | 'number' | 'boolean';
+      /** Agents read it to know what to pass. */
+      description?: string;
+      required?: boolean;
+      /** Strings only: the values accepted. */
+      choices?: string[];
+    }
+    interface SatelliteCommandInput {
+      /** 1–40 letters, digits, ".", "-" or "_". Others run it as "<your extension id>/<id>". */
+      id: string;
+      /** 1–60 characters: the palette, menu and agents show it. */
+      title: string;
+      /** Up to 500 characters: what it does, for agents and the palette. */
+      description?: string;
+      arguments?: SatelliteCommandArgument[];
+      /** A default shortcut that runs it with no arguments (needs Cmd or Ctrl). */
+      shortcut?: string;
+      /** false: only a person may run it (palette, menu, shortcut), never an agent. Default true. */
+      agents?: boolean;
+    }
+    interface SatelliteCommand {
+      /** "<extension id>/<command id>" */
+      id: string; extension: string; name: string; title: string; description: string; agents: boolean;
+      arguments: { name: string; type: string; description: string; required: boolean; choices?: string[] }[];
+    }
+    interface SatelliteExposedCommand extends SatelliteCommand {
+      shortcut: string | null;
+      conflict: string | null;
+    }
+    interface SatelliteCommandContext {
+      /** Who ran it: 'user' (palette, menu, shortcut), 'agent' (MCP) or 'extension:<id>'. */
+      caller: string;
+    }
+
     type SatelliteSettingValue = string | number | boolean;
     interface SatelliteSettingDefinition {
       key: string; type: 'string' | 'number' | 'boolean' | 'choice'; title: string; description?: string;
@@ -730,6 +802,20 @@ enum ExtensionScaffold {
         list(): Promise<SatelliteShortcut[]>;
         onTrigger(callback: (id: string) => void): void;
       };
+      /**
+       * Needs the "commands" permission. Named actions the user (command palette, menus, shortcuts), agents
+       * (Satellite's MCP server, once the user allows them) and other extensions can run, with arguments and a
+       * result. The handler's return value (JSON) is the result; what it throws is the error.
+       */
+      commands: {
+        expose(definition: SatelliteCommandInput,
+               handler: (args: Record<string, string | number | boolean>, context: SatelliteCommandContext) => unknown): Promise<SatelliteExposedCommand>;
+        unexpose(id: string): Promise<void>;
+        /** Every running extension's commands. */
+        list(): Promise<SatelliteCommand[]>;
+        /** Runs any extension's command by its full id ("<extension id>/<command id>"). */
+        run(id: string, args?: Record<string, string | number | boolean>): Promise<unknown>;
+      };
       /** Options declared in manifest.json under "settings" (or registered at runtime). No permission needed. */
       settings: {
         get(key: string): Promise<SatelliteSettingValue>;
@@ -777,8 +863,8 @@ enum ExtensionScaffold {
         "min_app_version": { "type": "string" },
         "permissions": {
           "type": "array", "uniqueItems": true,
-          "items": { "enum": ["storage", "notifications", "open-external", "ui", "shortcuts", "case-assistant", "salesforce", "relay", "relay-rooms", "relay-stores", "relay-notifications"] },
-          "description": "What the satellite API may do. storage, notifications, open-external, ui (change the sidebar), shortcuts (add keyboard shortcuts), salesforce (read-only SOQL as the signed-in user), relay (send/receive on Satellite's shared relay), relay-rooms, relay-stores and relay-notifications (rooms, stores and server notifications on the same relay)."
+          "items": { "enum": ["storage", "notifications", "open-external", "ui", "shortcuts", "commands", "case-assistant", "salesforce", "relay", "relay-rooms", "relay-stores", "relay-notifications"] },
+          "description": "What the satellite API may do. storage, notifications, open-external, ui (change the sidebar), shortcuts (add keyboard shortcuts), commands (offer commands people, agents and other extensions can run), salesforce (read-only SOQL as the signed-in user), relay (send/receive on Satellite's shared relay), relay-rooms, relay-stores and relay-notifications (rooms, stores and server notifications on the same relay)."
         },
         "matches": { "type": "array", "items": { "type": "string" }, "description": "Chrome match patterns, e.g. *://*.example.com/*" },
         "exclude_matches": { "type": "array", "items": { "type": "string" } },

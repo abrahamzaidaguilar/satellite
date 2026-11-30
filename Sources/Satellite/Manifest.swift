@@ -41,6 +41,7 @@ enum ExtensionPermission: String, Codable, CaseIterable, Hashable {
     case openExternal = "open-external"
     case ui
     case shortcuts
+    case commands
     case salesforce
     case relay
     case relayRooms = "relay-rooms"
@@ -55,6 +56,7 @@ enum ExtensionPermission: String, Codable, CaseIterable, Hashable {
         case .openExternal: return "Open links in your default browser"
         case .ui: return "Add or change items in the sidebar and the assistants panel"
         case .shortcuts: return "Add keyboard shortcuts and menu commands"
+        case .commands: return "Offer commands that you, the agents you allow, and other extensions can run (from the command palette, menus, shortcuts and Satellite\u{2019}s MCP server)"
         case .salesforce: return "Read Salesforce records you can see, signed in as you (your session stays in Satellite)"
         case .relay: return "Send and receive messages on Satellite\u{2019}s shared relay (a third-party online service)"
         case .relayRooms: return "Join rooms on Satellite\u{2019}s shared relay and message their members (a third-party online service; asks you for each room group)"

@@ -1,8 +1,15 @@
 # Third-party notices
 
-Satellite includes the following third-party software: SwiftTerm is linked into the app, and Gogh's color themes
-are compiled into it as data. Nothing else from the package graph is: swift-png, h and swift-argument-parser are
+Satellite includes the following third-party software: SwiftTerm is linked into the app, Gogh's color themes
+are compiled into it as data, and the Chromium Embedded Framework (with Chromium) ships in
+Contents/Frameworks. Nothing else from the package graph is: swift-png, h and swift-argument-parser are
 resolved by SwiftPM but used only on other platforms or by SwiftTerm's own tools.
+
+## Chromium Embedded Framework 158.0.6 (Chromium 158.0.8127.89)
+
+https://github.com/chromiumembedded/cef, pinned in scripts/fetch-cef.sh. BSD 3-Clause License; its text is in
+Contents/Resources/CEF-LICENSE.txt. Chromium and the libraries it includes are under their own licenses, all
+listed in Contents/Resources/Chromium-CREDITS.html.
 
 ## SwiftTerm 1.99.1
 

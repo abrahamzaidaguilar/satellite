@@ -1,37 +1,13 @@
-import WebKit
+import Foundation
 
 enum WebEnvironment {
-    // Makes WKWebView identify as Safari; Google sign-in (Gemini) and some other
-    // sites reject the bare embedded-WebKit user agent.
-    static let safariVersionToken = "Version/26.0 Safari/605.1.15"
+    // Chromium identifies as Chrome on its own (Google sign-in, Service Cloud Voice and other Chrome-only sites
+    // accept it), and keeps cookies across sign-in bounces between okta.com, salesforce.com, force.com and sfdc.cl
+    // without the tracking-prevention workaround WebKit needed. See WebEngine.swift for how pages are set up.
 
     private static let salesforceFamily = [
         "salesforce.com", "force.com", "visualforce.com", "salesforce-setup.com", "my.site.com",
     ]
-
-    /// Single sign-on bounces between okta.com, salesforce.com, force.com and sfdc.cl, which WebKit's tracking
-    /// prevention takes for bounce tracking: it then blocks those sites' cross-site cookies and clears their stored
-    /// data, and sign-in fails ("Restart login cookie not found"). There is no public switch for it, so this uses
-    /// WebKit's private one; if a future macOS drops it, this does nothing.
-    private static let dataStore: WKWebsiteDataStore = {
-        let store = WKWebsiteDataStore.default()
-        if store.responds(to: NSSelectorFromString("_setResourceLoadStatisticsEnabled:")) {
-            store.setValue(false, forKey: "resourceLoadStatisticsEnabled")
-        }
-        return store
-    }()
-
-    static func makeConfiguration() -> WKWebViewConfiguration {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = dataStore
-        config.userContentController = ExtensionManager.shared.userContentController
-        config.applicationNameForUserAgent = safariVersionToken
-        config.preferences.javaScriptCanOpenWindowsAutomatically = true
-        config.preferences.isElementFullscreenEnabled = true
-        config.mediaTypesRequiringUserActionForPlayback = []
-        config.setURLSchemeHandler(WebRootSchemeHandler.shared, forURLScheme: WebRootSchemeHandler.scheme)
-        return config
-    }
 
     static func baseDomain(_ host: String) -> String {
         host.lowercased().split(separator: ".").suffix(2).joined(separator: ".")

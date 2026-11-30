@@ -149,6 +149,42 @@ final class ClientCertificateHandler: NSObject {
         }
     }
 
+    /// Chromium's question: which of `offered` (DER certificates it already filtered to what the server accepts,
+    /// best first) to send to `host`. Answers the index, or -1 for none. Same rules as `handle`: a remembered or
+    /// preferred choice, the only one, the first on Salesforce domains, otherwise the picker (remembered).
+    func select(host rawHost: String, offered: [Data], window: NSWindow?, completion: @escaping (Int) -> Void) {
+        let host = rawHost.lowercased()
+        let domainScope = Self.domainScope(host)
+        let fingerprints = offered.map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() }
+        guard !offered.isEmpty else { return completion(-1) }
+        let automatic = !mustAsk.contains(host)
+
+        if automatic {
+            if let saved = remembered.entry(host: host, domainScope: domainScope), let index = fingerprints.firstIndex(of: saved.fingerprint) {
+                return completion(index)
+            }
+            for name in ["https://\(host)", "https://\(host)/", host] {
+                if let preferred = SecIdentityCopyPreferred(name as CFString, nil, nil),
+                   let fingerprint = Self.fingerprint(preferred), let index = fingerprints.firstIndex(of: fingerprint) {
+                    return completion(index)
+                }
+            }
+            if offered.count == 1 || Self.isAutoPickDomain(host) { return completion(0) }
+        }
+
+        // Several fit: let the user choose among the keychain identities Chromium offered.
+        let identities = Self.candidates(matchingIssuers: []).filter { fingerprints.contains($0.fingerprint) }
+        guard !identities.isEmpty else { return completion(0) }
+        pickIdentity(from: identities.map(\.identity), host: host, window: window ?? NSApp.keyWindow ?? NSApp.mainWindow) { [weak self] identity in
+            guard let self, let identity, let fingerprint = Self.fingerprint(identity),
+                  let index = fingerprints.firstIndex(of: fingerprint) else { return completion(-1) }
+            let hostSpecific = self.mustAsk.contains(host)
+            self.mustAsk.remove(host)
+            self.remembered.save(RememberedCertificate(scope: hostSpecific ? host : domainScope, fingerprint: fingerprint, name: Self.name(identity)))
+            completion(index)
+        }
+    }
+
     /// Picks the certificate to offer `host`, or says that the user has to choose.
     func decide(host: String, issuers: [Data]) -> CertificateDecision {
         let valid = Self.candidates(matchingIssuers: [])

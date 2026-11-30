@@ -1,7 +1,7 @@
+import CEFKit
 import SwiftUI
-import WebKit
 
-/// The kinds of website data people think in, each a group of WebKit's own data types.
+/// The kinds of website data people think in.
 enum WebsiteDataKind: String, CaseIterable, Identifiable {
     case cookies
     case cache
@@ -25,29 +25,26 @@ enum WebsiteDataKind: String, CaseIterable, Identifiable {
         }
     }
 
-    /// WebKit's data types that belong to this kind.
-    var types: Set<String> {
-        let all = WKWebsiteDataStore.allWebsiteDataTypes()
-        let cookies: Set<String> = [WKWebsiteDataTypeCookies]
-        let cache: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache]
+    /// Chromium's `Storage.clearDataForOrigin` type names for this kind (cache and cookies are cleared with their
+    /// own commands, so only storage lists any here).
+    var storageTypes: [String] {
         switch self {
-        case .cookies: return all.intersection(cookies)
-        case .cache: return all.intersection(cache)
-        case .storage: return all.subtracting(cookies).subtracting(cache)
+        case .storage: return ["local_storage", "indexeddb", "service_workers", "websql", "file_systems", "cache_storage"]
+        default: return []
         }
-    }
-
-    static func types(of kinds: Set<WebsiteDataKind>) -> Set<String> {
-        kinds.reduce(into: Set<String>()) { $0.formUnion($1.types) }
     }
 }
 
-/// The websites Satellite holds data for, and the means to clear it.
+/// The websites Satellite holds data for, and the means to clear it. Backed by Chromium: the site list comes from
+/// its cookies (the sites you have signed in to, which is what people clear here); clearing uses the Chrome
+/// DevTools Protocol for cookies, cache and per-origin storage.
 @MainActor
 final class WebsiteDataModel: ObservableObject {
     struct Site: Identifiable {
-        let record: WKWebsiteDataRecord
+        /// The registrable domain, e.g. "salesforce.com".
         let name: String
+        /// Origins under it that carry storage, e.g. "https://orgcs.lightning.force.com".
+        let origins: [String]
         let kinds: Set<WebsiteDataKind>
         var id: String { name }
     }
@@ -56,31 +53,61 @@ final class WebsiteDataModel: ObservableObject {
     @Published private(set) var isLoading = false
     @Published private(set) var message: String?
 
-    private var store: WKWebsiteDataStore { .default() }
-
     func refresh() async {
         isLoading = true
-        let records = await store.dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes())
-        sites = records.map { record in
-            Site(record: record, name: record.displayName, kinds: Set(WebsiteDataKind.allCases.filter { !$0.types.isDisjoint(with: record.dataTypes) }))
+        defer { isLoading = false }
+        let cookies = await withCheckedContinuation { continuation in
+            SATCEF.cookies(forURL: nil) { continuation.resume(returning: $0) }
         }
-        .filter { !$0.kinds.isEmpty }
+        var byDomain: [String: Set<String>] = [:]
+        for cookie in cookies {
+            guard let domain = (cookie["domain"] as? String)?.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased(), !domain.isEmpty else { continue }
+            let base = WebEnvironment.baseDomain(domain)
+            let secure = (cookie["secure"] as? Bool) ?? false
+            byDomain[base, default: []].insert("\(secure ? "https" : "http")://\(domain)")
+        }
+        sites = byDomain.map { domain, origins in
+            Site(name: domain, origins: Array(origins).sorted(), kinds: [.cookies, .cache, .storage])
+        }
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        isLoading = false
     }
 
     /// Clears the chosen kinds of data for one site.
     func clear(_ site: Site, kinds: Set<WebsiteDataKind>) async {
-        await store.removeData(ofTypes: WebsiteDataKind.types(of: kinds), for: [site.record])
+        if kinds.contains(.cookies) {
+            for origin in site.origins {
+                _ = await withCheckedContinuation { c in SATCEF.deleteCookies(forURL: origin) { c.resume(returning: $0) } }
+            }
+            // Cookies set for the bare domain (".salesforce.com") need the domain cleared too.
+            _ = await withCheckedContinuation { c in SATCEF.deleteCookies(forURL: "https://\(site.name)/") { c.resume(returning: $0) } }
+        }
+        await clearStorageAndCache(origins: site.origins, kinds: kinds)
         message = "Cleared \(Self.describe(kinds)) for \(site.name)."
         await refresh()
     }
 
     /// Clears the chosen kinds of data for every site.
     func clearEverything(kinds: Set<WebsiteDataKind>) async {
-        await store.removeData(ofTypes: WebsiteDataKind.types(of: kinds), modifiedSince: .distantPast)
+        if kinds.contains(.cookies) {
+            _ = await withCheckedContinuation { c in SATCEF.deleteCookies(forURL: nil) { c.resume(returning: $0) } }
+        }
+        let origins = sites.flatMap(\.origins)
+        await clearStorageAndCache(origins: origins, kinds: kinds)
         message = "Cleared \(Self.describe(kinds)) for all sites."
         await refresh()
+    }
+
+    private func clearStorageAndCache(origins: [String], kinds: Set<WebsiteDataKind>) async {
+        if kinds.contains(.cache) {
+            _ = try? await WebView.sendProfileCommand("Network.clearBrowserCache")
+        }
+        let types = Set(kinds.flatMap(\.storageTypes))
+        guard !types.isEmpty else { return }
+        for origin in origins {
+            _ = try? await WebView.sendProfileCommand("Storage.clearDataForOrigin", [
+                "origin": origin, "storageTypes": types.sorted().joined(separator: ","),
+            ])
+        }
     }
 
     static func describe(_ kinds: Set<WebsiteDataKind>) -> String {

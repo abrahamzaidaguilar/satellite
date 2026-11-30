@@ -1,14 +1,14 @@
-import WebKit
+import AppKit
 
 /// The search behind the find bar. Every frame gets a small script (in a private content world, so pages can't see
 /// it) that searches the text the way it is shown: whitespace collapsed, hidden elements left out, matches allowed to
 /// run across inline tags like `Hello <b>wor</b>ld`, and open shadow roots searched in the order they are displayed.
 /// It draws the matches as an overlay instead of changing the page, which single-page apps would fight.
 enum FindEngine {
-    static let world = WKContentWorld.world(name: "satellite.find")
+    static let world = ContentWorld.world(name: "satellite.find")
 
-    static func install(into controller: WKUserContentController) {
-        controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: world))
+    static func install(into controller: UserContentController) {
+        controller.addUserScript(UserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: world))
     }
 
     static let script = #"""
@@ -454,18 +454,18 @@ final class PageFinder {
     }
 
     private struct Target {
-        let frame: WKFrameInfo?
+        let frame: FrameInfo?
         let path: [Int]
     }
 
-    private weak var webView: WKWebView?
+    private weak var webView: WebView?
     private var targets: [Target] = []
     private var counts: [Int] = []
     private var truncated = false
     private var currentTarget: Int?
     private var currentLocal = -1
 
-    init(webView: WKWebView) {
+    init(webView: WebView) {
         self.webView = webView
     }
 

@@ -72,6 +72,18 @@ enum MCPStdioServer {
                              "properties": ["group": ["type": "string", "description": "The group\u{2019}s name, as in list_open_pages and Satellite\u{2019}s Groups view."]]],
         ],
         [
+            "name": "list_commands",
+            "description": "Lists the commands Satellite\u{2019}s extensions expose: actions such as changing the Omni-Channel status, scheduling, or opening a panel, each with an id (like \u{201C}orgcs-remote/omni-available\u{201D}), what it does and the arguments it takes. Run one with run_command. Prefer a command over clicking through a page when one does what you need: it is the extension\u{2019}s own, tested way. An extension that only runs on some pages lists its commands once one of those pages is open.",
+            "inputSchema": ["type": "object", "properties": [String: Any]()],
+        ],
+        [
+            "name": "run_command",
+            "description": "Runs a command an extension exposes (ids from list_commands) and returns its result. Commands can change things (a status, a case, a setting), so Satellite asks the user once per agent before the first one, separately from reading pages and from clicking and typing.",
+            "inputSchema": ["type": "object", "required": ["id"],
+                             "properties": ["id": ["type": "string", "description": "A command id from list_commands, like \u{201C}orgcs-remote/omni-available\u{201D}."],
+                                            "arguments": ["type": "object", "description": "The command\u{2019}s arguments by name, as list_commands describes them. Omit when it takes none."]]],
+        ],
+        [
             "name": "take_screenshot",
             "description": "Takes a screenshot of Satellite (not this terminal) as it looks now: its whole window, plus any open dialog, sheet, alert, popover or menu, including a page\u{2019}s dropdowns and right-click menus, which are drawn as native menus and so are missing from read_active_page. Other apps\u{2019} windows are left out. Returns the image and a line saying what\u{2019}s open. Use it to see layout, a menu or dialog the user has open, or something drawn rather than written; use read_active_page for text and selectors. Satellite asks the user once per agent before the first one, separately from reading pages.",
             "inputSchema": ["type": "object", "properties": [String: Any]()],
@@ -146,6 +158,12 @@ enum MCPStdioServer {
         case "type_text": request["action"] = "type"
         case "read_tab_group": request["action"] = "readGroup"
         case "take_screenshot": request["action"] = "screenshot"
+        case "list_commands": request["action"] = "listCommands"
+        case "run_command":
+            guard let id = arguments["id"] as? String, !id.isEmpty else {
+                return .failure(BridgeFailure(message: "run_command needs an `id` from list_commands."))
+            }
+            request["action"] = "runCommand"
         default: return .failure(BridgeFailure(message: "Unknown tool \u{201C}\(tool)\u{201D}."))
         }
         request["paneId"] = ProcessInfo.processInfo.environment["SATELLITE_MCP_PANE_ID"] ?? ""

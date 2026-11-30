@@ -7,19 +7,18 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 echo "== admin tool (JavaScript) =="
-node tools/satellite-admin/test/protocol.test.mjs
+if [[ -f tools/satellite-admin/test/protocol.test.mjs ]]; then node tools/satellite-admin/test/protocol.test.mjs
+else echo "  skip  test/protocol.test.mjs isn't in this checkout"; fi
+echo "== task queue (JavaScript) =="
+node tools/satellite-admin/test/tasks.test.mjs
 
 echo "== Satellite side (Swift) =="
-swift build >/dev/null   # builds SwiftTerm, whose objects the checks link against
-BIN="$(swift build --show-bin-path)"
-FILES=$(ls Sources/Satellite/*.swift | grep -v '/main.swift$')
-# shellcheck disable=SC2086
-swiftc -sdk "$(xcrun --show-sdk-path)" -target arm64-apple-macos14 -I "$BIN/Modules" \
-  $FILES Tests/Management/main.swift "$BIN"/SwiftTerm.build/*.o -o "$WORK/checks"
-SATELLITE_HOME="$WORK/home" "$WORK/checks"
+source scripts/test-lib.sh
+build_checks Tests/Management/main.swift
+SATELLITE_HOME="$WORK/home" "$CHECKS"
 
 echo "== cross-language: Swift seals, JavaScript opens =="
-SATELLITE_HOME="$WORK/home" "$WORK/checks" --emit-vector > "$WORK/vector.json"
+SATELLITE_HOME="$WORK/home" "$CHECKS" --emit-vector > "$WORK/vector.json"
 VECTOR="$WORK/vector.json" node --input-type=module -e '
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -44,7 +43,7 @@ console.log("  ok  JavaScript opened the Swift-sealed policy (v" + message.polic
 '
 
 echo "== native relay client (Swift) over the real relay =="
-RELAY="$(SATELLITE_HOME="$WORK/home" "$WORK/checks" --relay-selftest || true)"
+RELAY="$(SATELLITE_HOME="$WORK/home" "$CHECKS" --relay-selftest || true)"
 case "$RELAY" in
   RELAY-OK) echo "  ok  SatellaConnection connected, subscribed, sent and received" ;;
   RELAY-TIMEOUT) echo "  skip  no relay reachable (offline); native client not exercised" ;;
@@ -52,7 +51,7 @@ case "$RELAY" in
 esac
 
 echo "== native relay reconnect (Swift) over the real relay =="
-RX="$(SATELLITE_HOME="$WORK/home" "$WORK/checks" --relay-reconnect || true)"
+RX="$(SATELLITE_HOME="$WORK/home" "$CHECKS" --relay-reconnect || true)"
 case "$RX" in
   RECONNECT-OK) echo "  ok  a dropped connection reconnects and resumes receiving" ;;
   RECONNECT-TIMEOUT*) echo "  skip  relay not reachable/too slow to confirm reconnect" ;;
@@ -78,5 +77,12 @@ echo "== web dashboard (admin tool) =="
   [ "$blocked" = "evil.ext" ] && echo "  ok  block via the dashboard takes effect" || { echo "  FAIL blocked=$blocked"; exit 1; }
   curl -s "http://127.0.0.1:$PORT/" | head -1 | grep -q '<!doctype html>' && echo "  ok  the dashboard page is served" || { echo "  FAIL no html"; exit 1; }
 )
+
+echo "== queued commands over the real relay (admin tool + simulated device) =="
+TASKS="$(cd tools/satellite-admin && node test/tasks.e2e.mjs 2>&1)" || { echo "$TASKS"; exit 1; }
+case "$TASKS" in
+  *"SKIP"*) echo "  skip  no relay reachable" ;;
+  *) echo "$TASKS" | grep -E "^  (ok|FAIL)" | sed -n '1,40p' ;;
+esac
 
 echo "All management checks passed."

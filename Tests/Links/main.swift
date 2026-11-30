@@ -2,13 +2,19 @@
 // scripts/test-links.sh: compiled with the whole app module and run as a background accessory process. It copies
 // to a private pasteboard, never the real clipboard.
 import AppKit
-import WebKit
 
 let app = SatelliteApplication.shared
 app.setActivationPolicy(.accessory)
+WebEngine.startForChecks()
 var failures = 0
 func check(_ ok: Bool, _ what: String) { print(ok ? "PASS: \(what)" : "FAIL: \(what)"); if !ok { failures += 1 } }
 func pump(_ s: Double) { RunLoop.main.run(until: Date().addingTimeInterval(s)) }
+/// Waits for a page to show `url` and finish loading (the engine starts each browser, then loads).
+@MainActor func waitForPage(_ pane: WebPane, at url: URL, _ seconds: Double = 15) {
+    let end = Date().addingTimeInterval(seconds)
+    while Date() < end, !(pane.webView.url == url && !pane.webView.isLoading && pane.tabTitle != pane.name) { pump(0.05) }
+    pump(0.2)
+}
 
 MainActor.assumeIsolated {
     let board = NSPasteboard(name: NSPasteboard.Name("satellite-link-test-\(UUID().uuidString)"))   // never the real clipboard
@@ -34,7 +40,7 @@ MainActor.assumeIsolated {
     let group = content.selectedGroup ?? { content.select("orgcs"); return content.selectedGroup! }()
     check(group.home.currentURL == orgcs.url, "before it loads, an app\u{2019}s link is its address")
     group.home.webView.loadHTMLString("<title>476159022 | Case | Salesforce</title>", baseURL: caseURL)
-    pump(1.5)
+    waitForPage(group.home, at: caseURL)
     check(group.home.currentURL == caseURL && group.home.tabTitle == "476159022 | Case | Salesforce", "after it loads, the link is the page it shows, with its title")
 
     func perform(_ menu: NSMenu?, _ title: String) {
@@ -47,10 +53,10 @@ MainActor.assumeIsolated {
     check(board.string(forType: .html) == "<a href=\"\(caseURL.absoluteString)\">476159022 | Case | Salesforce</a>", "choosing Copy Link with Title copies the case\u{2019}s title, linked")
 
     // A second tab opened by the page (window.open), shown in the tab bar.
-    let second = group.openTab(configuration: WebEnvironment.makeConfiguration())
+    let second = group.openBlankTab()
     let dashboard = URL(string: "https://splunk.example.com/app/search")!
     second.webView.loadHTMLString("<title>Search | Splunk</title>", baseURL: dashboard)
-    pump(1.5)
+    waitForPage(second, at: dashboard)
     content.linkPasteboard = board
     perform(content.appMenu(for: "orgcs"), "Copy Link")
     check(board.string(forType: .string) == dashboard.absoluteString, "the rail\u{2019}s real menu copies the tab the app shows now (the second tab)")
@@ -90,7 +96,7 @@ MainActor.assumeIsolated {
     var asked: [Int] = []
     bar.menuForTab = { index in asked.append(index); return NSMenu(title: "tab \(index)") }
     let barTabs = TabGroup(name: "OrgCS", url: URL(string: "https://example.com/")!, opensAllLinksInTabs: false)
-    _ = barTabs.openTab(configuration: WebEnvironment.makeConfiguration())   // a second tab, selected
+    _ = barTabs.openBlankTab()   // a second tab, selected
     bar.show(barTabs)
     let barButtons = tabButtons(in: bar)
     check(barButtons.count == 2 && barButtons[1].menu(for: click)?.title == "tab 1" && asked == [1], "right-clicking a tab asks for that tab\u{2019}s menu")
@@ -105,7 +111,7 @@ MainActor.assumeIsolated {
     // The close item exists only for tabs that can close.
 
     // A tab that hasn't got a web address yet: nothing to copy.
-    let blank = group.openTab(configuration: WebEnvironment.makeConfiguration())
+    let blank = group.openBlankTab()
     blank.webView.loadHTMLString("x", baseURL: URL(string: "about:blank"))
     pump(0.8)
     check(PageLink.menu(for: blank, window: nil, pasteboard: board).items.allSatisfy { !$0.isEnabled }, "a tab without a web address shows the items disabled")
@@ -150,9 +156,31 @@ MainActor.assumeIsolated {
     pump(0.5)
     check(mainWindow.frame.size == NSSize(width: 1100, height: 640), "the main window keeps the size it's given, Groups view shown: \(mainWindow.frame.size)")
     let railView = (mainWindow.contentViewController as? NSSplitViewController)?.splitViewItems.first?.viewController.view
-    let fixedButtons = railView?.subviews.compactMap { $0 as? RailButton } ?? []
+    // The fixed buttons (Shell, Groups, Settings) are stacked at the rail's bottom; the apps are in the other stack.
+    let fixedStack = railView?.subviews.compactMap { $0 as? NSStackView }.first { $0.arrangedSubviews.contains { ($0 as? RailButton)?.title == "Settings" } }
+    let fixedButtons = fixedStack?.arrangedSubviews.compactMap { $0 as? RailButton } ?? []
     let inside = fixedButtons.allSatisfy { mainWindow.contentView!.bounds.contains($0.convert($0.bounds, to: nil)) }
-    check(fixedButtons.count == 2 && inside, "the rail's Groups and Settings buttons are inside the window")
+    check(fixedButtons.map(\.title) == ["Shell", "Groups", "Settings"] && inside,
+          "the rail's Shell, Groups and Settings buttons are inside the window, in that order: \(fixedButtons.map(\.title))")
+    let shellButton = fixedButtons.first { $0.title == "Shell" }
+    UserDefaults.standard.set(false, forKey: ShellButtonSetting.key)
+    pump(0.3)
+    check(shellButton?.isHidden == true, "turning off Show the Satellite Shell button hides it")
+    mainWindow.layoutIfNeeded()
+    let groupsButton = fixedButtons.first { $0.title == "Groups" }, settingsButton = fixedButtons.first { $0.title == "Settings" }
+    if let groupsButton, let settingsButton {
+        let gap = groupsButton.convert(groupsButton.bounds, to: nil).minY - settingsButton.convert(settingsButton.bounds, to: nil).maxY
+        check(abs(gap - 4) < 1, "\u{2026}and Groups closes up above Settings (gap \(gap))")
+    }
+    UserDefaults.standard.removeObject(forKey: ShellButtonSetting.key)
+    pump(0.3)
+    check(shellButton?.isHidden == false, "\u{2026}and it's back when turned on")
+    if let shellButton {
+        NSApp.sendAction(shellButton.action!, to: shellButton.target, from: shellButton)
+        check(controller.isShellShown && shellButton.isSelected, "clicking Shell opens the shell, and the button shows it's open")
+        NSApp.sendAction(shellButton.action!, to: shellButton.target, from: shellButton)
+        check(!controller.isShellShown && !shellButton.isSelected, "\u{2026}and clicking it again closes it")
+    }
 
     // The address bar's right-click menu: the page's own menu (with Add to Group), or, while typing in it, the
     // usual text items followed by Add to Group. Nothing of a page's while the groups list is shown.
@@ -187,9 +215,12 @@ MainActor.assumeIsolated {
     if let host = controller.currentWebsitePane?.tabHost {
         let widthBefore = mainWindow.frame.width
         for n in 0..<30 {
-            host.openTab(configuration: WebEnvironment.makeConfiguration()).webView.loadHTMLString("<title>Case \(475961000 + n) | Salesforce</title>", baseURL: nil)
+            host.openBlankTab().webView.loadHTMLString("<title>Case \(475961000 + n) | Salesforce</title>", baseURL: nil)
         }
-        pump(1.2)
+        // Each tab starts its own browser; wait for the bar to settle rather than a fixed time.
+        let settle = Date().addingTimeInterval(20)
+        while Date() < settle, mainWindow.frame.width != widthBefore || host.tabs.contains(where: { $0.webView.isLoading }) { pump(0.1) }
+        pump(0.5)
         let bar = mainWindow.contentView.flatMap { root -> TabBarView? in
             func find(_ v: NSView) -> TabBarView? { (v as? TabBarView) ?? v.subviews.lazy.compactMap(find).first }
             return find(root)

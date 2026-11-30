@@ -1,5 +1,4 @@
 import AppKit
-import WebKit
 
 /// How the find bar matches. Remembered between launches and shared by every page.
 struct FindOptions: Equatable {
@@ -45,7 +44,7 @@ struct FindOptions: Equatable {
 /// Every match on the page is highlighted and counted, in the page and its frames, with the options to match a
 /// regular expression, the case, or whole words.
 final class FindBar: NSVisualEffectView, NSSearchFieldDelegate {
-    private weak var webView: WKWebView?
+    private weak var webView: WebView?
     private let finder: PageFinder
     private let field = NSSearchField()
     private let status = NSTextField(labelWithString: "")
@@ -63,7 +62,7 @@ final class FindBar: NSVisualEffectView, NSSearchFieldDelegate {
     var statusText: String { status.stringValue }
     var isShowing: Bool { superview != nil }
 
-    init(webView: WKWebView) {
+    init(webView: WebView) {
         self.webView = webView
         finder = PageFinder(webView: webView)
         super.init(frame: .zero)

@@ -9,3 +9,6 @@ release/
 # profiles out of the repo (their shared secret lets anyone enroll). See tools/satellite-admin/README.md.
 *.profile
 state.json
+
+# Chromium Embedded Framework, fetched by scripts/fetch-cef.sh
+Vendor/

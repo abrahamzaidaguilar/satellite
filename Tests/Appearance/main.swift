@@ -2,28 +2,28 @@
 // and run as a background accessory process with a throwaway SATELLITE_HOME. It changes the appearance of this test
 // process only, not of Satellite or the system.
 import AppKit
-import WebKit
 
 let app = SatelliteApplication.shared
 app.setActivationPolicy(.accessory)
+WebEngine.startForChecks()
 var failures = 0
 func check(_ ok: Bool, _ what: String) { print(ok ? "PASS: \(what)" : "FAIL: \(what)"); if !ok { failures += 1 } }
 func pump(_ s: Double) { RunLoop.main.run(until: Date().addingTimeInterval(s)) }
 
 MainActor.assumeIsolated {
-    let world = WKContentWorld.world(name: "satellite.ext.appearance-test")   // isolated, like an extension
-    let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+    let world = ContentWorld.world(name: "satellite.ext.appearance-test")   // isolated, like an extension
+    let webView = WebView(userContentController: UserContentController())
+    webView.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
     let window = NSWindow(contentRect: NSRect(x: -9000, y: -9000, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
     window.contentView = webView
     window.orderFrontRegardless()
 
-    @MainActor func run(_ code: String, in target: WKContentWorld? = world) -> String {
+    @MainActor func run(_ code: String, in target: ContentWorld? = world) -> String {
         var out = "?"; var done = false
-        webView.evaluateJavaScript(code, in: nil, in: target ?? .page) { result in
-            switch result {
-            case .success(let value): out = "\(value)"
-            case .failure(let error): out = "error: \(error)"
-            }
+        webView.evaluateJavaScript(code, in: nil, in: target ?? .page) { value, error in
+            if let error { out = "error: \(error)" }
+            else if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() { out = number.boolValue ? "1" : "0" }
+            else { out = value.map { "\($0)" } ?? "nil" }
             done = true
         }
         while !done { pump(0.05) }
@@ -83,8 +83,10 @@ MainActor.assumeIsolated {
     pump(0.8)
     check(run("__changes.join(',')") == "light/dark", "onChange fires when the site switches to its dark theme (\(run("__changes.join(',')")))")
     set(.dark)
-    pump(0.5)
-    check(run("__changes.join(',')") == "light/dark,dark/dark", "onChange fires when Satellite turns dark (\(run("__changes.join(',')")))")
+    // Chromium hands the new appearance to the page's renderer process asynchronously, so wait for it.
+    var changes = run("__changes.join(',')")
+    for _ in 0..<40 where changes != "light/dark,dark/dark" { pump(0.1); changes = run("__changes.join(',')") }
+    check(changes == "light/dark,dark/dark", "onChange fires when Satellite turns dark (\(changes))")
     _ = run("document.documentElement.classList.add('dark'); 'ok'", in: nil)
     pump(0.6)
     check(run("__changes.length") == "2", "no callback when nothing changed")
@@ -101,7 +103,8 @@ MainActor.assumeIsolated {
     """#.write(to: folder.appendingPathComponent("content.js"), atomically: true, encoding: .utf8)
     ExtensionManager.shared.reload()
     check(ExtensionManager.shared.info("appearance-probe")?.error == nil, "the probe extension loads (\(ExtensionManager.shared.info("appearance-probe")?.error ?? "ok"))")
-    let probeView = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 300), configuration: WebEnvironment.makeConfiguration())
+    let probeView = WebView(userContentController: ExtensionManager.shared.userContentController)
+    probeView.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
     window.contentView = probeView
     set(.dark)
     probeView.loadHTMLString("<style>body{background:#fff}</style><p>probe</p>", baseURL: URL(string: "https://example.com/case")!)

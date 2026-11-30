@@ -1,5 +1,4 @@
 import AppKit
-import WebKit
 
 /// One thing a keyboard shortcut can do: a menu command of the app, an item of the sidebar, or a command an
 /// extension registered.
@@ -50,7 +49,7 @@ final class ShortcutRegistry: NSObject, ObservableObject {
     /// Bumped on every change so SwiftUI views refresh.
     @Published private(set) var revision = 0
     /// The page in front, which extension shortcuts are delivered to.
-    var frontWebView: (() -> WKWebView?)?
+    var frontWebView: (() -> WebView?)?
 
     private var appCommands: [ShortcutCommand] = []
     private var sidebarCommands: [ShortcutCommand] = []
@@ -119,9 +118,18 @@ final class ShortcutRegistry: NSObject, ObservableObject {
 
     // MARK: Extensions
 
+    /// What an extension's entry is: a shortcut (`satellite.shortcuts`, counted against `maxPerExtension`) or an
+    /// exposed command (`satellite.commands`, with its own limit in `ExtensionCommands`).
+    enum EntryKind { case shortcut, command }
+
+    /// The ids of `owner`'s entries that are exposed commands (so the shortcut limit leaves them out).
+    private var commandIDs: Set<String> = []
+
     /// Adds a command for `owner`, or updates the one it registered under the same id (keeping the user's choice).
-    /// Returns what the extension gets back from `satellite.shortcuts.register`.
-    func register(owner: String, input: [String: Any]) throws -> [String: Any] {
+    /// Returns what the extension gets back from `satellite.shortcuts.register`. `action` runs instead of delivering
+    /// the shortcut to the extension's `onTrigger` listeners, for exposed commands.
+    func register(owner: String, input: [String: Any], kind: EntryKind = .shortcut,
+                  action: (@MainActor () -> Void)? = nil) throws -> [String: Any] {
         guard let local = input["id"] as? String, UIRegistry.isValidLocalID(local) else {
             throw ManifestError("Shortcut \u{201C}id\u{201D} must be 1\u{2013}40 letters, digits, \u{201C}.\u{201D}, \u{201C}-\u{201D} or \u{201C}_\u{201D}")
         }
@@ -137,14 +145,19 @@ final class ShortcutRegistry: NSObject, ObservableObject {
         }
 
         let id = "\(owner)/\(local)"
+        // The same id replaces what was there, shortcut or command: an extension that turns its shortcuts into
+        // commands keeps their ids, and so the shortcuts the user chose for them.
         let existing = extensionCommands.firstIndex { $0.id == id }
-        if existing == nil, extensionCommands.filter({ $0.owner == owner }).count >= Self.maxPerExtension {
+        let wasCommand = commandIDs.contains(id)
+        if (existing == nil || wasCommand), kind == .shortcut,
+           extensionCommands.filter({ $0.owner == owner && !commandIDs.contains($0.id) }).count >= Self.maxPerExtension {
             throw ManifestError("An extension can register at most \(Self.maxPerExtension) shortcuts")
         }
-        let command = ShortcutCommand(
-            id: id, title: title, group: "Extensions", defaultCombo: combo,
-            action: .run { [weak self] in self?.deliver(owner: owner, local: local) }, source: .extension(owner))
+        let run: @MainActor () -> Void = action ?? { [weak self] in self?.deliver(owner: owner, local: local) }
+        let command = ShortcutCommand(id: id, title: title, group: "Extensions", defaultCombo: combo,
+                                      action: .run(run), source: .extension(owner))
         if let existing { extensionCommands[existing] = command } else { extensionCommands.append(command) }
+        if kind == .command { commandIDs.insert(id) } else { commandIDs.remove(id) }
         refresh()
         return describe(command)
     }
@@ -152,17 +165,22 @@ final class ShortcutRegistry: NSObject, ObservableObject {
     func unregister(owner: String, id local: String) {
         let before = extensionCommands.count
         extensionCommands.removeAll { $0.id == "\(owner)/\(local)" }
+        commandIDs.remove("\(owner)/\(local)")
         if extensionCommands.count != before { refresh() }
     }
 
-    /// What `satellite.shortcuts.list()` returns to `owner`.
+    /// Whether `id` (`<extension>/<local>`) is an exposed command rather than a plain shortcut.
+    func isExposedCommand(_ id: String) -> Bool { commandIDs.contains(id) }
+
+    /// What `satellite.shortcuts.list()` returns to `owner`: its shortcuts (commands are listed by `satellite.commands`).
     func describe(for owner: String) -> [[String: Any]] {
-        extensionCommands.filter { $0.owner == owner }.map(describe)
+        extensionCommands.filter { $0.owner == owner && !commandIDs.contains($0.id) }.map(describe)
     }
 
     func removeAll(owner: String) {
         let before = extensionCommands.count
         extensionCommands.removeAll { $0.owner == owner }
+        commandIDs = commandIDs.filter { !$0.hasPrefix("\(owner)/") }
         if extensionCommands.count != before { refresh() }
     }
 
@@ -170,6 +188,7 @@ final class ShortcutRegistry: NSObject, ObservableObject {
     func prune(keeping active: Set<String>) {
         let before = extensionCommands.count
         extensionCommands.removeAll { !active.contains($0.owner ?? "") }
+        commandIDs = commandIDs.filter { id in extensionCommands.contains { $0.id == id } }
         if extensionCommands.count != before { refresh() }
     }
 

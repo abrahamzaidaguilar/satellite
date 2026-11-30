@@ -21,6 +21,8 @@ final class ManagementClient: ObservableObject {
 
     var isManaged: Bool { state != nil }
     var policy: ManagementPolicy { state?.policy ?? .none }
+    /// The administrator's name, as its token or profile gave it.
+    var adminName: String? { state?.admin.name }
 
     private var keys: Management.Keys?
     private var connection: SatellaConnection?
@@ -43,6 +45,9 @@ final class ManagementClient: ObservableObject {
     func start() {
         guard !started else { return }
         started = true
+        NotificationCenter.default.addObserver(forName: ExtensionCommands.changed, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.commandsChanged() }
+        }
         if let state {
             PolicyEnforcer.apply(state.policy)   // apply what we already know before the network is up
             Task { await connect(state) }
@@ -187,7 +192,8 @@ final class ManagementClient: ObservableObject {
         if state.confirmed {
             message = try? Management.seal(keys, toSign: state.admin.sign, toKx: state.admin.kx,
                                            Hello(type: kind, version: AppInfo.version.description, policyVersion: state.policy.version,
-                                                 os: Self.osDescription, model: Self.model, build: Self.build, extensions: PolicyEnforcer.inventory()))
+                                                 os: Self.osDescription, model: Self.model, build: Self.build, extensions: PolicyEnforcer.inventory(),
+                                                 commands: Self.commandReport(), appActions: ManagementTasks.appActions))
         } else {
             message = Self.sealedEnroll(secret: state.enrollSecret, keys: keys, adminSign: state.admin.sign, adminKx: state.admin.kx, deviceName: state.deviceName)
         }
@@ -199,6 +205,39 @@ final class ManagementClient: ObservableObject {
         var version: String; var policyVersion: Int
         var os: String; var model: String; var build: String?
         var extensions: [PolicyEnforcer.ExtensionReport]
+        /// The commands extensions expose here now, so the admin's dashboard can offer them (with their arguments).
+        var commands: [CommandReport]
+        var appActions: [String]
+    }
+
+    struct CommandReport: Encodable {
+        struct Argument: Encodable { var name: String; var type: String; var required: Bool; var choices: [String]?; var description: String }
+        var id: String; var title: String; var description: String; var arguments: [Argument]
+    }
+
+    static func commandReport() -> [CommandReport] {
+        ExtensionCommands.shared.commands.map { command in
+            CommandReport(id: command.qualifiedID, title: command.title, description: command.description,
+                          arguments: command.arguments.map {
+                              .init(name: $0.name, type: $0.kind.rawValue, required: $0.required, choices: $0.choices.isEmpty ? nil : $0.choices, description: $0.description)
+                          })
+        }
+    }
+
+    /// Sends a fresh inventory when the commands extensions expose change (an extension's page opened, say), at
+    /// most once a minute, so the admin sees what can be run.
+    private var commandsChangedAt: Date?
+    private var commandsReportScheduled = false
+    func commandsChanged() {
+        guard state?.confirmed == true, !commandsReportScheduled else { return }
+        commandsReportScheduled = true
+        let wait = max(2, 60 - Date().timeIntervalSince(commandsChangedAt ?? .distantPast))
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            commandsReportScheduled = false
+            commandsChangedAt = Date()
+            await report(kind: "inventory")
+        }
     }
 
     /// Facts about this Mac shown to the admin, read once. "macOS 15.1", the hardware model, and the build stamp.
@@ -238,8 +277,45 @@ final class ManagementClient: ObservableObject {
             guard let (_, command) = try? Management.open(Command.self, keys, env, senderKx: state.admin.kx) else { return }
             confirm()
             runCommand(command.command, command.extensionId)
+        case "task":
+            guard let (_, task) = try? Management.open(ManagementTask.self, keys, env, senderKx: state.admin.kx) else { return }
+            confirm()
+            Task { await runTask(task) }
         default:
             break
+        }
+    }
+
+    // MARK: Queued tasks
+
+    /// Runs a task the admin queued for this device (`satellite-admin send`, or Send command in the dashboard),
+    /// once: the admin delivers it again until it's acknowledged, so a task this device already ran is only
+    /// acknowledged again, with the result it had. Then reports the result.
+    /// Tasks running now: a delivery that arrives meanwhile (the admin retries) is answered when the run ends.
+    private var running: Set<String> = []
+
+    private func runTask(_ task: ManagementTask) async {
+        let done = ManagementTaskLog.shared
+        let result: ManagementTaskResult
+        if running.contains(task.taskId) {
+            return   // its run answers when it finishes
+        } else if let previous = done.result(for: task.taskId) {
+            result = previous
+        } else {
+            running.insert(task.taskId)
+            done.markRunning(task.taskId)
+            result = await ManagementTasks.run(task)
+            done.record(task.taskId, result)
+            running.remove(task.taskId)
+        }
+        guard let state, let keys, let connection else { return }
+        struct Done: Encodable {
+            var type = "task-result"; var id = Management.newID(); var ts = Management.now()
+            var taskId: String; var ok: Bool; var result: String?; var error: String?
+        }
+        let message = Done(taskId: task.taskId, ok: result.ok, result: result.text, error: result.error)
+        if let sealed = try? Management.seal(keys, toSign: state.admin.sign, toKx: state.admin.kx, message) {
+            await connection.send(sealed, on: Management.adminInbox(state.admin.sign))
         }
     }
 

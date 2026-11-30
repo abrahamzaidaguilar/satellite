@@ -6,6 +6,7 @@ import SwiftTerm
 
 let app = SatelliteApplication.shared
 app.setActivationPolicy(.accessory)
+WebEngine.startForChecks()
 var failures = 0
 func check(_ ok: Bool, _ what: String) { print(ok ? "PASS: \(what)" : "FAIL: \(what)"); if !ok { failures += 1 } }
 func pump(_ s: Double) { RunLoop.main.run(until: Date().addingTimeInterval(s)) }
@@ -222,7 +223,9 @@ MainActor.assumeIsolated {
     srcWindow.contentView = source.webView
     srcWindow.orderFrontRegardless()
     source.loadIfNeeded()
-    pump(2)
+    let loaded = Date().addingTimeInterval(15)
+    while Date() < loaded, !(source.webView.url == pageFile && !source.webView.isLoading) { pump(0.1) }
+    pump(0.5)
     var selected = false
     source.webView.evaluateJavaScript("getSelection().selectAllChildren(document.getElementById('p')); 'ok'") { _, _ in selected = true }
     while !selected { pump(0.1) }

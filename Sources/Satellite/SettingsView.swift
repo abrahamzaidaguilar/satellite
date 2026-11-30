@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import WebKit
 
 final class SettingsWindowController: NSWindowController {
     static let shared = SettingsWindowController()
@@ -695,6 +694,7 @@ private struct GeneralSettings: View {
     @AppStorage(CodeEditor.defaultsKey) private var editorChoice = ""
     @AppStorage(AppAppearance.defaultsKey) private var appearance = AppAppearance.system.rawValue
     @AppStorage(RailPosition.defaultsKey) private var railPosition = RailPosition.left.rawValue
+    @AppStorage(ShellButtonSetting.key) private var shellButton = true
 
     private var versionText: String {
         let build = Bundle.main.infoDictionary?["SatelliteBuild"] as? String
@@ -720,6 +720,10 @@ private struct GeneralSettings: View {
             .pickerStyle(.segmented)
             .onChange(of: railPosition) { _, _ in NotificationCenter.default.post(name: RailPosition.changed, object: nil) }
             Text("Where your apps are listed: down the left side of the window, or along the top under the toolbar. Groups and Settings go to the opposite end of the bar.")
+                .font(.footnote).foregroundStyle(.secondary)
+
+            Toggle("Show the Satellite Shell button", isOn: $shellButton)
+            Text("A Shell button above Groups opens the Satellite shell, a JavaScript prompt under the page. Without the button it is still in View > Show Satellite Shell, the command palette and \u{2303}`.")
                 .font(.footnote).foregroundStyle(.secondary)
 
             Divider()

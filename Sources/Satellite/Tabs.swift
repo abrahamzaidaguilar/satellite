@@ -1,5 +1,4 @@
 import AppKit
-import WebKit
 
 extension GroupColor {
     var nsColor: NSColor {
@@ -82,12 +81,36 @@ final class TabGroup {
     /// Starts loading every tab that hasn't loaded yet, in the background.
     func loadAll() { tabs.forEach { $0.loadIfNeeded() } }
 
-    /// A new tab for a page that asked for a new window. WebKit loads the request into the returned pane's view.
-    func openTab(configuration: WKWebViewConfiguration) -> WebPane {
-        let pane = WebPane(name: "New tab", url: nil, configuration: configuration)
+    /// A new tab for a page that asked for a new window (it keeps its opener). The browser loads the page into the
+    /// returned pane's view itself.
+    func openPopupTab() -> WebPane {
+        let pane = WebPane(name: "New tab", url: nil, popup: true)
         adopt(pane)
         tabs.append(pane)
         selectedIndex = tabs.count - 1
+        onChange?()
+        return pane
+    }
+
+    /// A blank tab, selected, for the user to type an address into (File > New Tab).
+    @discardableResult
+    func openBlankTab() -> WebPane {
+        let pane = WebPane(name: "New tab", url: nil)
+        adopt(pane)
+        tabs.append(pane)
+        selectedIndex = tabs.count - 1
+        onChange?()
+        return pane
+    }
+
+    /// A new tab for `url` (Cmd-click, middle-click), selected unless it opens in the background.
+    @discardableResult
+    func openTab(url: URL, select: Bool) -> WebPane {
+        let pane = WebPane(name: url.host ?? "New tab", url: url)
+        adopt(pane)
+        tabs.append(pane)
+        if select { selectedIndex = tabs.count - 1 }
+        pane.loadIfNeeded()
         onChange?()
         return pane
     }

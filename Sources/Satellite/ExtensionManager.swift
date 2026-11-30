@@ -1,7 +1,6 @@
 import AppKit
 import Combine
 import UserNotifications
-import WebKit
 
 struct ExtensionInfo: Identifiable {
     let id: String
@@ -93,13 +92,13 @@ final class ExtensionManager: ObservableObject {
     static let shared = ExtensionManager()
 
     /// Shared by every web view so extension scripts apply app-wide.
-    let userContentController = WKUserContentController()
+    let userContentController = UserContentController()
 
     @Published private(set) var extensions: [ExtensionInfo] = []
     /// Notices about extensions that were skipped, such as the same id in two folders.
     @Published private(set) var conflicts: [String] = []
 
-    private var installedWorlds: [WKContentWorld] = []
+    private var installedWorlds: [ContentWorld] = []
     private var backgrounds: [String: BackgroundHost] = [:]
     /// extension id -> ids of the libraries it loads, dependencies first.
     private var libraryOrder: [String: [String]] = [:]
@@ -124,7 +123,10 @@ final class ExtensionManager: ObservableObject {
         /// Every page the extension is running in.
         case everywhere
         /// Only this page (the one in front). Nothing is sent to pages when it is nil.
-        case frontmost(WKWebView?)
+        case frontmost(WebView?)
+        /// Only this web view (a page or the background page), and not the background page as well. For calls
+        /// that must run exactly once, such as exposed commands.
+        case only(WebView)
     }
 
     /// Calls `window.__satelliteEmit(type, ...arguments)` inside the extension's world in the pages it is
@@ -132,15 +134,21 @@ final class ExtensionManager: ObservableObject {
     func emit(_ id: String, type: String, arguments: [Any], to target: EmitTarget = .everywhere) {
         guard let info = info(id), info.isActive, info.manifest?.world != "main" else { return }
         let script = "window.__satelliteEmit && window.__satelliteEmit(\(Self.json(type)), \(Self.json(arguments)))"
-        let world = WKContentWorld.world(name: Self.worldName(id))
-        var views: [WKWebView]
+        let world = ContentWorld.world(name: Self.worldName(id))
+        var views: [WebView]
         switch target {
         case .everywhere: views = WebPane.liveWebViews.allObjects
         case .frontmost(let page): views = page.map { [$0] } ?? []
+        case .only(let view):
+            if view.isReady { view.evaluateJavaScript(script, in: nil, in: world) }
+            return
         }
         if let background = backgrounds[id] { views.append(background.webView) }
-        for view in views { view.evaluateJavaScript(script, in: nil, in: world) { _ in } }
+        for view in views where view.isReady { view.evaluateJavaScript(script, in: nil, in: world) }
     }
+
+    /// The web view of `id`'s background script, if it has one running.
+    func backgroundWebView(_ id: String) -> WebView? { backgrounds[id]?.webView }
 
     /// Satellite's own folder (where the store installs to).
     var directory: URL { AppPaths.extensions }
@@ -322,7 +330,7 @@ final class ExtensionManager: ObservableObject {
             guard let manifest = info.manifest else { continue }
             let libraries = (libraryOrder[info.id] ?? []).compactMap { id in extensions.first { $0.id == id } }
             let granted = Set(manifest.permissions + libraries.flatMap { $0.manifest?.permissions ?? [] })
-            let world: WKContentWorld = manifest.world == "main" ? .page : .world(name: Self.worldName(info.id))
+            let world: ContentWorld = manifest.world == "main" ? .page : .world(name: Self.worldName(info.id))
 
             if manifest.runsOnPages, let source = try? Self.buildSource(info: info, manifest: manifest, libraries: libraries, mode: .page) {
                 if manifest.world != "main" {
@@ -330,8 +338,8 @@ final class ExtensionManager: ObservableObject {
                         ExtensionBridge(extensionID: info.id, permissions: granted), contentWorld: world, name: "satellite")
                     installedWorlds.append(world)
                 }
-                let time: WKUserScriptInjectionTime = manifest.runAt == "document_start" ? .atDocumentStart : .atDocumentEnd
-                userContentController.addUserScript(WKUserScript(
+                let time: UserScript.InjectionTime = manifest.runAt == "document_start" ? .atDocumentStart : .atDocumentEnd
+                userContentController.addUserScript(UserScript(
                     source: source, injectionTime: time, forMainFrameOnly: !manifest.allFrames, in: world))
             }
 
@@ -343,6 +351,7 @@ final class ExtensionManager: ObservableObject {
                     backgrounds[info.id]?.stop()
                     // The new code registers its shortcuts again, so ones it no longer has don't linger.
                     ShortcutRegistry.shared.removeAll(owner: info.id)
+                    MainActor.assumeIsolated { ExtensionCommands.shared.removeAll(owner: info.id) }
                     backgrounds[info.id] = BackgroundHost(
                         extensionID: info.id, source: source, fingerprint: fingerprint, world: world,
                         bridge: ExtensionBridge(extensionID: info.id, permissions: granted))
@@ -357,6 +366,7 @@ final class ExtensionManager: ObservableObject {
         let active = Set(extensions.filter(\.isActive).map(\.id))
         UIRegistry.shared.prune(keeping: active)
         ShortcutRegistry.shared.prune(keeping: active)
+        MainActor.assumeIsolated { ExtensionCommands.shared.prune(keeping: active) }
         MainActor.assumeIsolated { RelayManager.shared.prune(keeping: active) }
     }
 
@@ -445,9 +455,25 @@ final class ExtensionManager: ObservableObject {
           window.addEventListener('error', (event) => {
             if (String(event.filename).indexOf('\(id).js') >= 0) __send('error', (event.error && event.error.stack) || event.message);
           });
-          const __listeners = { settings: [], shortcut: [], relay: [], roomMessage: [], roomJoin: [], roomLeave: [], relayNotification: [] };
+          const __listeners = { settings: [], shortcut: [], relay: [], roomMessage: [], roomJoin: [], roomLeave: [], relayNotification: [], command: [] };
           const __shortcutHandlers = Object.create(null);
           __listeners.shortcut.push(id => { const handler = __shortcutHandlers[id]; if (handler) handler(); });
+          // Exposed commands: Satellite calls the handler where the command should run (once), and the value it
+          // returns (or the error it throws) goes back to whoever ran it.
+          const __commandHandlers = Object.create(null);
+          __listeners.command.push((name, args, call) => {
+            const answer = (result, error) => window.webkit.messageHandlers.satellite.postMessage({ method: 'commands.complete',
+              params: { callId: String(call.callId), result: result === undefined ? null : result, error: error == null ? null : String(error) } }).catch(() => {});
+            const handler = __commandHandlers[name];
+            if (!handler) return answer(null, 'This command isn\u{2019}t handled in this page.');
+            Promise.resolve().then(() => handler(Object.assign({}, args), Object.freeze({ caller: call.caller })))
+              .then(result => {
+                let clean;
+                try { clean = result === undefined ? null : JSON.parse(JSON.stringify(result)); }
+                catch (error) { return answer(null, 'The command\u{2019}s result isn\u{2019}t JSON: ' + error.message); }
+                answer(clean, null);
+              }, error => answer(null, (error && error.message) || String(error)));
+          });
           window.__satelliteEmit = (type, args) => {
             for (const callback of (__listeners[type] || [])) {
               try { callback(...args); } catch (error) { console.error('[satellite:' + \(json(id)) + ']', error); }
@@ -529,6 +555,17 @@ final class ExtensionManager: ObservableObject {
                 list: () => post('shortcuts.list'),
                 onTrigger: callback => { if (typeof callback === 'function') __listeners.shortcut.push(callback); },
               }),
+              commands: Object.freeze({
+                expose: async (definition, handler) => {
+                  if (typeof handler !== 'function') throw new TypeError('satellite.commands.expose needs a handler function');
+                  const info = await post('commands.expose', { command: clean(definition) });
+                  __commandHandlers[String(definition.id)] = handler;
+                  return info;
+                },
+                unexpose: id => { delete __commandHandlers[String(id)]; return post('commands.unexpose', { id: String(id) }); },
+                list: () => post('commands.list'),
+                run: (id, args) => post('commands.run', { id: String(id), args: clean(args || {}) }),
+              }),
               settings: Object.freeze({
                 get: key => post('settings.get', { key: String(key) }),
                 getAll: () => post('settings.getAll'),
@@ -585,7 +622,7 @@ final class ExtensionManager: ObservableObject {
 /// Native side of the `satellite` API. One instance per extension, registered only
 /// in that extension's isolated content world so page scripts can't reach it.
 /// Every call is checked against the permissions the manifest declared.
-final class ExtensionBridge: NSObject, WKScriptMessageHandlerWithReply {
+final class ExtensionBridge: NSObject, ScriptMessageHandlerWithReply {
     let extensionID: String
     let permissions: Set<ExtensionPermission>
 
@@ -594,7 +631,7 @@ final class ExtensionBridge: NSObject, WKScriptMessageHandlerWithReply {
         self.permissions = permissions
     }
 
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
+    func userContentController(_ userContentController: UserContentController, didReceive message: ScriptMessage,
                                replyHandler: @escaping (Any?, String?) -> Void) {
         guard let body = message.body as? [String: Any], let method = body["method"] as? String else {
             return replyHandler(nil, "Malformed message")
@@ -815,12 +852,56 @@ final class ExtensionBridge: NSObject, WKScriptMessageHandlerWithReply {
                 replyHandler(nil, error.localizedDescription)
             }
 
+        case "commands.expose", "commands.unexpose", "commands.list", "commands.run", "commands.complete":
+            // Answering a call needs no permission: it only ever finishes a call Satellite made to this extension.
+            if method == "commands.complete" {
+                let id = extensionID
+                let callID = params["callId"] as? String ?? ""
+                let result = params["result"]
+                let error = params["error"] as? String
+                Task { @MainActor in
+                    ExtensionCommands.shared.complete(owner: id, callID: callID, result: result is NSNull ? nil : result, error: error)
+                    replyHandler(nil, nil)
+                }
+                return
+            }
+            // Running another extension's command is open to any extension with the permission; exposing one too.
+            guard allowed(.commands) else { return }
+            let id = extensionID
+            Task { @MainActor in
+                let registry = ExtensionCommands.shared
+                do {
+                    switch method {
+                    case "commands.expose":
+                        replyHandler(try registry.expose(owner: id, input: params["command"] as? [String: Any] ?? [:]), nil)
+                    case "commands.unexpose":
+                        registry.remove(owner: id, id: params["id"] as? String ?? "")
+                        replyHandler(nil, nil)
+                    case "commands.list":
+                        replyHandler(registry.commands.map(registry.describe), nil)
+                    default:
+                        let result = try await registry.run(params["id"] as? String ?? "", arguments: params["args"] as? [String: Any] ?? [:],
+                                                            caller: .extension(id))
+                        replyHandler(result ?? NSNull(), nil)
+                    }
+                } catch {
+                    replyHandler(nil, error.localizedDescription)
+                }
+            }
+
         case "shortcuts.register", "shortcuts.unregister", "shortcuts.list":
             guard allowed(.shortcuts) else { return }
             let registry = ShortcutRegistry.shared
             do {
                 switch method {
-                case "shortcuts.register": replyHandler(try registry.register(owner: extensionID, input: params["shortcut"] as? [String: Any] ?? [:]), nil)
+                case "shortcuts.register":
+                    let result = try registry.register(owner: extensionID, input: params["shortcut"] as? [String: Any] ?? [:])
+                    // A shortcut with a command's id replaces that command.
+                    if let local = params["shortcut"].flatMap({ ($0 as? [String: Any])?["id"] as? String }) {
+                        let id = extensionID
+                        MainActor.assumeIsolated { ExtensionCommands.shared.forget(owner: id, id: local) }
+                    }
+                    replyHandler(result, nil)
                 case "shortcuts.unregister":
                     registry.unregister(owner: extensionID, id: params["id"] as? String ?? "")
                     replyHandler(nil, nil)

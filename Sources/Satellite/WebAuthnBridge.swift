@@ -1,24 +1,26 @@
-import WebKit
+import AppKit
 
 /// Connects `navigator.credentials.get/create` in web pages to USB security keys.
 ///
-/// WKWebView refuses WebAuthn unless the app carries an Apple-issued browser entitlement, so Satellite
-/// replaces those two calls with a script that asks this bridge. The bridge decides the page's origin itself
-/// (from the frame WebKit reports, never from the page's claims), talks to the key, and hands back the result.
-final class WebAuthnBridge: NSObject, WKScriptMessageHandlerWithReply {
+/// Satellite replaces those two calls with a script that asks this bridge, which talks to the key with Satellite's
+/// own CTAP2 client and its own prompt. (Under WebKit this was the only way: WKWebView refuses WebAuthn without an
+/// Apple-issued browser entitlement. Chromium has WebAuthn, but an embedded Chromium has no security-key prompt
+/// of its own, so the bridge stays.) The bridge decides the page's origin itself, from the frame the browser
+/// reports, never from the page's claims, then hands back the result.
+final class WebAuthnBridge: NSObject, ScriptMessageHandlerWithReply {
     static let shared = WebAuthnBridge()
     static let handlerName = "satelliteWebAuthn"
 
     private var requests: [Int: Task<Void, Never>] = [:]
 
     /// Adds the page script and message handler. Safe to call repeatedly.
-    func install(into controller: WKUserContentController) {
+    func install(into controller: UserContentController) {
         controller.removeScriptMessageHandler(forName: Self.handlerName, contentWorld: .page)
         controller.addScriptMessageHandler(self, contentWorld: .page, name: Self.handlerName)
-        controller.addUserScript(WKUserScript(source: Self.script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
+        controller.addUserScript(UserScript(source: Self.script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
     }
 
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
+    func userContentController(_ userContentController: UserContentController, didReceive message: ScriptMessage,
                                replyHandler: @escaping (Any?, String?) -> Void) {
         guard let body = message.body as? [String: Any], let op = body["op"] as? String,
               let id = (body["id"] as? NSNumber)?.intValue else {
@@ -65,8 +67,8 @@ final class WebAuthnBridge: NSObject, WKScriptMessageHandlerWithReply {
         return "\(failure.name)|\(failure.message)"
     }
 
-    /// The origin of the frame that made the request, as WebKit reports it.
-    private static func origin(of message: WKScriptMessage) throws -> (string: String, host: String) {
+    /// The origin of the frame that made the request, as the browser reports it.
+    private static func origin(of message: ScriptMessage) throws -> (string: String, host: String) {
         let frame = message.frameInfo.securityOrigin
         let scheme = frame.`protocol`.lowercased()
         let host = frame.host.lowercased()
@@ -90,11 +92,11 @@ final class WebAuthnBridge: NSObject, WKScriptMessageHandlerWithReply {
     // MARK: Page script
 
     /// Replaces navigator.credentials.get/create for publicKey requests. Everything else, and conditional
-    /// (autofill) requests, go to WebKit's own implementation.
+    /// (autofill) requests, go to the browser's own implementation.
     static let script = #"""
     (function () {
       'use strict';
-      const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.satelliteWebAuthn;
+      const bridge = window.__satelliteHandlers && window.__satelliteHandlers.satelliteWebAuthn;
       if (!bridge || !navigator.credentials || !window.PublicKeyCredential || window.__satelliteWebAuthn) return;
       Object.defineProperty(window, '__satelliteWebAuthn', { value: true });
 
