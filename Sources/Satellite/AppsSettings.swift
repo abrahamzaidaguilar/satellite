@@ -282,6 +282,7 @@ private struct AppRow: View {
                         if model.isEdited(section, app) { Tag(text: "Edited") }
                         if app.tabs == true { Tag(text: "Links in tabs") }
                         if app.editableAddress == true { Tag(text: "Editable address") }
+                        if app.iconOnly == true { Tag(text: "Icon only") }
                     }
                     Text(app.terminal.map(Self.describe) ?? app.url.absoluteString)
                         .font(.caption).foregroundStyle(.secondary)
@@ -346,6 +347,7 @@ struct AppEditor: View {
     @State private var symbol: String
     @State private var opensLinksInTabs: Bool
     @State private var editableAddress: Bool
+    @State private var iconOnly: Bool
     @State private var command: String
     @State private var directory: String
     /// The Gogh theme by name; nil is System.
@@ -366,6 +368,7 @@ struct AppEditor: View {
         _symbol = State(initialValue: original?.symbol ?? (isTerminal ? "terminal" : "globe"))
         _opensLinksInTabs = State(initialValue: original?.tabs ?? false)
         _editableAddress = State(initialValue: original?.editableAddress ?? false)
+        _iconOnly = State(initialValue: original?.iconOnly ?? false)
         _command = State(initialValue: original?.terminal?.command ?? "")
         _directory = State(initialValue: original?.terminal?.directory ?? "")
         _theme = State(initialValue: TerminalTheme.named(original?.terminal?.theme)?.name)   // an unknown name is System
@@ -424,6 +427,11 @@ struct AppEditor: View {
                 if !symbolIsKnown {
                     Text("That isn\u{2019}t an SF Symbol name, so a globe is shown.").font(.caption).foregroundStyle(.orange)
                 }
+                Toggle("Show only the icon", isOn: $iconOnly)
+                Text(section == .apps
+                     ? "The apps bar shows this app as its icon, without the name. The name stays in the tooltip."
+                     : "The assistants panel shows this assistant as its icon, without the name. The name stays in the tooltip.")
+                    .font(.caption).foregroundStyle(.secondary)
                 if section == .apps && !isTerminal {
                     Toggle("Open links in new tabs", isOn: $opensLinksInTabs)
                     Text("Links that ask for a new window stay in this app as tabs, even links to other sites. Meant for launchers such as Okta, where each tile opens a different application.")
@@ -454,7 +462,7 @@ struct AppEditor: View {
     /// What the fields hold now, when it is valid.
     private var currentValue: WebApp? {
         guard let original, let name = try? AppsModel.name(from: name) else { return nil }
-        if isTerminal { return WebApp.makeTerminal(id: original.id, name: name, symbol: symbol.trimmingCharacters(in: .whitespaces), config: terminalConfig) }
+        if isTerminal { return WebApp.makeTerminal(id: original.id, name: name, symbol: symbol.trimmingCharacters(in: .whitespaces), config: terminalConfig, iconOnly: iconOnly ? true : nil) }
         guard let url = try? AppsModel.address(from: address) else { return nil }
         return webApp(id: original.id, name: name, url: url, symbol: symbol.trimmingCharacters(in: .whitespaces))
     }
@@ -464,7 +472,8 @@ struct AppEditor: View {
     private func webApp(id: String, name: String, url: URL, symbol: String) -> WebApp {
         let isApp = section == .apps
         return WebApp(id: id, name: name, url: url, symbol: symbol, tabs: isApp && opensLinksInTabs ? true : nil,
-                      editableAddress: isApp && editableAddress ? true : nil)
+                      editableAddress: isApp && editableAddress ? true : nil,
+                      iconOnly: iconOnly ? true : nil)
     }
 
     private var terminalConfig: TerminalConfig {
@@ -480,6 +489,7 @@ struct AppEditor: View {
         symbol = app.symbol
         opensLinksInTabs = app.tabs ?? false
         editableAddress = app.editableAddress ?? false
+        iconOnly = app.iconOnly ?? false
         command = app.terminal?.command ?? ""
         directory = app.terminal?.directory ?? ""
         theme = TerminalTheme.named(app.terminal?.theme)?.name
@@ -500,7 +510,7 @@ struct AppEditor: View {
             let id = original?.id ?? model.uniqueID(for: checkedName, in: section)
             let app: WebApp
             if isTerminal {
-                app = WebApp.makeTerminal(id: id, name: checkedName, symbol: checkedSymbol.isEmpty ? "terminal" : checkedSymbol, config: terminalConfig)
+                app = WebApp.makeTerminal(id: id, name: checkedName, symbol: checkedSymbol.isEmpty ? "terminal" : checkedSymbol, config: terminalConfig, iconOnly: iconOnly ? true : nil)
             } else {
                 app = webApp(id: id, name: checkedName, url: try AppsModel.address(from: address),
                              symbol: checkedSymbol.isEmpty ? "globe" : checkedSymbol)

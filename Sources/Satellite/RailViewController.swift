@@ -23,7 +23,7 @@ final class RailButton: NSControl {
     private let badgePill = NSView()
     private let badgeLabel = NSTextField(labelWithString: "")
 
-    init(title: String, symbol: String, tooltip: String, badge: String?, compact: Bool = false) {
+    init(title: String, symbol: String, tooltip: String, badge: String?, compact: Bool = false, iconOnly: Bool = false) {
         self.compact = compact
         super.init(frame: NSRect(origin: .zero, size: Self.size))
 
@@ -89,18 +89,20 @@ final class RailButton: NSControl {
         layer?.cornerRadius = compact ? 8 : 9
         translatesAutoresizingMaskIntoConstraints = false
         setAccessibilityRole(.button)
-        configure(title: title, symbol: symbol, tooltip: tooltip, badge: badge)
+        configure(title: title, symbol: symbol, tooltip: tooltip, badge: badge, iconOnly: iconOnly)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not supported") }
 
-    func configure(title: String, symbol: String, tooltip: String, badge: String?) {
-        let config = NSImage.SymbolConfiguration(pointSize: compact ? 15 : 19, weight: .regular)
+    /// `iconOnly` hides the label (the name stays in the tooltip and the accessibility label) and enlarges the icon a little.
+    func configure(title: String, symbol: String, tooltip: String, badge: String?, iconOnly: Bool = false) {
+        let config = NSImage.SymbolConfiguration(pointSize: compact ? (iconOnly ? 17 : 15) : (iconOnly ? 23 : 19), weight: .regular)
         iconView.image = (NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
                           ?? NSImage(systemSymbolName: "globe", accessibilityDescription: nil))?
             .withSymbolConfiguration(config)
         label.stringValue = title
+        label.isHidden = iconOnly
         toolTip = tooltip
         badgeLabel.stringValue = badge ?? ""
         badgePill.isHidden = badge == nil
@@ -298,7 +300,7 @@ final class RailViewController: NSViewController {
         var tooltip = item.name
         if index < 9 { tooltip += "  \u{2318}\(index + 1)" }
         if let owner = item.owner { tooltip += "\nAdded by the \(owner) extension" }
-        button.configure(title: item.name, symbol: item.symbol, tooltip: tooltip, badge: item.badge)
+        button.configure(title: item.name, symbol: item.symbol, tooltip: tooltip, badge: item.badge, iconOnly: item.iconOnly)
         let id = item.id
         button.makeMenu = { [weak self] in self?.menuForApp?(id) }
     }

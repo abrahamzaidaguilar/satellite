@@ -357,6 +357,8 @@ final class AssistantsViewController: NSViewController {
     override func loadView() {
         let root = NSView()
         segmented.trackingMode = .selectOne
+        // Separate buttons with a gap between them, so where one assistant ends and the next begins is clear.
+        segmented.segmentStyle = .separated
         segmented.target = self
         segmented.action = #selector(segmentChanged(_:))
         segmented.segmentDistribution = .fillEqually
@@ -480,9 +482,21 @@ final class AssistantsViewController: NSViewController {
     private func refreshSegments() {
         segmented.segmentCount = items.count
         for (index, item) in items.enumerated() {
-            segmented.setLabel(item.badge.map { "\(item.name) (\($0))" } ?? item.name, forSegment: index)
-            segmented.setToolTip(item.owner.map { "Added by the \($0) extension" }, forSegment: index)
+            let icon = NSImage(systemSymbolName: item.symbol, accessibilityDescription: item.name)
+                ?? NSImage(systemSymbolName: "globe", accessibilityDescription: item.name)
+            segmented.setImage(icon, forSegment: index)
+            segmented.setImageScaling(.scaleProportionallyDown, forSegment: index)
+            if item.iconOnly {
+                // Just the icon, with the badge's count beside it; the name moves to the tooltip.
+                segmented.setLabel(item.badge ?? "", forSegment: index)
+                segmented.setToolTip(([item.name] + (item.owner.map { ["Added by the \($0) extension"] } ?? [])).joined(separator: "\n"), forSegment: index)
+            } else {
+                segmented.setLabel(item.badge.map { "\(item.name) (\($0))" } ?? item.name, forSegment: index)
+                segmented.setToolTip(item.owner.map { "Added by the \($0) extension" }, forSegment: index)
+            }
         }
+        // Equal widths suit names; with icons in the mix they would waste room, so fit each segment to its content.
+        segmented.segmentDistribution = items.contains { $0.iconOnly } ? .fit : .fillEqually
         segmented.selectedSegment = items.firstIndex { $0.id == selectedID } ?? -1
         segmented.isHidden = items.isEmpty
     }

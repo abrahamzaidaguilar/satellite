@@ -21,12 +21,16 @@ struct SidebarItem: Equatable, Identifiable {
     /// The address bar can be typed into while this app is in front (see `WebApp.editableAddress`). Like
     /// `terminal`, only config.json and Settings set it: items extensions add never have it.
     private(set) var editableAddress = false
+    /// Show only the icon, without the name (see `WebApp.iconOnly`). Like `editableAddress`, only config.json and
+    /// Settings set it: items extensions add keep their name.
+    private(set) var iconOnly = false
     /// Set for a terminal assistant. Only config.json sets it (below): items extensions add or patch never have it.
     private(set) var terminal: TerminalConfig?
 
     init(_ app: WebApp) {
         opensLinksInTabs = app.tabs ?? false
         editableAddress = app.editableAddress ?? false
+        iconOnly = app.iconOnly ?? false
         id = app.id
         name = app.name
         url = app.url

@@ -3,7 +3,7 @@
 A native macOS app (Swift, AppKit, WKWebView) that keeps your work web apps in one window.
 
 - **Apps bar:** OrgCS, BT1, Okta, Splunk and others (`Cmd+1..9` to switch), as a rail down the left side or, with **Settings > General > Apps bar**, a bar along the top (see below).
-- **Right panel:** Claude, Gemini, Slackbot and a Terminal (`Cmd+Opt+1..9`, toggle with `Cmd+Opt+0`). The **⋯** button beside the switcher picks the dock side, as in a browser's developer tools: **Main Window** (on the right) or **Separate Window**, which you can place on another screen. The same choice is in View > Dock Assistants.
+- **Right panel:** Claude, Gemini, Slackbot and a Terminal (`Cmd+Opt+1..9`, toggle with `Cmd+Opt+0`). The switcher shows each assistant's icon beside its name, as separate buttons (or the icon alone, see **Show only the icon** below). The **⋯** button beside the switcher picks the dock side, as in a browser's developer tools: **Main Window** (on the right) or **Separate Window**, which you can place on another screen. The same choice is in View > Dock Assistants.
 - **Settings** (`Cmd+,`): extensions, the extension store, keyboard shortcuts, software updates, remembered client certificates, Slack sign-in, website data (clear one site, only the cache so you stay signed in, or everything).
 - **Extensions:** JavaScript that runs on the pages you choose, installable from a store.
 
@@ -24,6 +24,11 @@ The apps and assistants start as the built-in ones (OrgCS, BT1, Okta, Splunk and
 Each app has tabs. A link that asks for a new window (`target=_blank`, or `window.open`) opens as a tab inside that app, with a tab bar that appears once there is more than one (`Cmd+W` closes a tab, `Shift+Cmd+[` and `]` switch). Pop-ups that ask for a specific size, such as sign-in windows, keep their own window. Links to other sites normally go to your browser; turn on **Open links in new tabs** for an app (`"tabs": true` in config.json) to keep those as tabs too, which is how Okta launches each application:
 
     { "id": "okta", "name": "Okta", "symbol": "person.badge.key.fill", "url": "https://salesforce.okta.com/", "tabs": true }
+
+Each app or assistant also has **Show only the icon** (`"iconOnly": true` in config.json, off by default): the apps bar and the assistants switcher then show just its icon, with a badge count beside it where there is one, and the name stays in the tooltip and for VoiceOver. It is a per-item setting, so icon-only and named items can sit side by side.
+
+    { "id": "gemini", "name": "Gemini", "symbol": "sparkles", "url": "https://gemini.google.com/", "iconOnly": true }
+
 config.json can also point the store at another repository:
 
     "store": { "repository": "kcontreras-csm/satellite-extensions", "branch": null, "directory": null }

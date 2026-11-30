@@ -47,14 +47,17 @@ struct WebApp: Codable, Hashable {
     /// When true, the toolbar's address bar can be typed into while this app is in front, to go to another
     /// address. Off (nil) by default: apps are configured destinations, so the bar is read-only and copyable.
     var editableAddress: Bool?
+    /// When true, the app's button in the apps bar and the assistant's segment in the panel show only the icon (the
+    /// name stays in the tooltip and for VoiceOver). Off (nil) by default.
+    var iconOnly: Bool?
 
     var isTerminal: Bool { terminal != nil }
 
     /// The placeholder address a terminal entry carries (it has no page); never loaded.
     static func terminalURL(id: String) -> URL { URL(string: "satellite://terminal/\(id)")! }
 
-    static func makeTerminal(id: String, name: String, symbol: String = "terminal", config: TerminalConfig = TerminalConfig()) -> WebApp {
-        WebApp(id: id, name: name, url: terminalURL(id: id), symbol: symbol, terminal: config)
+    static func makeTerminal(id: String, name: String, symbol: String = "terminal", config: TerminalConfig = TerminalConfig(), iconOnly: Bool? = nil) -> WebApp {
+        WebApp(id: id, name: name, url: terminalURL(id: id), symbol: symbol, terminal: config, iconOnly: iconOnly)
     }
 }
 
@@ -80,7 +83,7 @@ struct TerminalConfig: Codable, Hashable {
 
 // A terminal entry needs no "url" in config.json; written back, it has none either.
 extension WebApp {
-    private enum CodingKeys: String, CodingKey { case id, name, url, symbol, tabs, terminal, editableAddress }
+    private enum CodingKeys: String, CodingKey { case id, name, url, symbol, tabs, terminal, editableAddress, iconOnly }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -90,6 +93,7 @@ extension WebApp {
         tabs = try container.decodeIfPresent(Bool.self, forKey: .tabs)
         terminal = try container.decodeIfPresent(TerminalConfig.self, forKey: .terminal)
         editableAddress = try container.decodeIfPresent(Bool.self, forKey: .editableAddress)
+        iconOnly = try container.decodeIfPresent(Bool.self, forKey: .iconOnly)
         url = terminal == nil ? try container.decode(URL.self, forKey: .url) : Self.terminalURL(id: id)
     }
 
@@ -102,6 +106,7 @@ extension WebApp {
         try container.encodeIfPresent(tabs, forKey: .tabs)
         try container.encodeIfPresent(terminal, forKey: .terminal)
         try container.encodeIfPresent(editableAddress, forKey: .editableAddress)
+        try container.encodeIfPresent(iconOnly, forKey: .iconOnly)
     }
 }
 
