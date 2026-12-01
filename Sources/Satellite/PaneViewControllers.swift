@@ -405,6 +405,9 @@ final class AssistantsViewController: NSViewController {
         segmented.target = self
         segmented.action = #selector(segmentChanged(_:))
         segmented.segmentDistribution = .fillEqually
+        // The switcher takes the width the panel has (labels truncate) rather than asking the panel for its natural
+        // width: otherwise many or long names raise the panel's minimum and the window grows when it opens or resizes.
+        segmented.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         segmented.translatesAutoresizingMaskIntoConstraints = false
         container.translatesAutoresizingMaskIntoConstraints = false
 
@@ -538,8 +541,8 @@ final class AssistantsViewController: NSViewController {
                 segmented.setToolTip(item.owner.map { "Added by the \($0) extension" }, forSegment: index)
             }
         }
-        // Equal widths suit names; with icons in the mix they would waste room, so fit each segment to its content.
-        segmented.segmentDistribution = items.contains { $0.iconOnly } ? .fit : .fillEqually
+        // Every segment gets an equal share of the width, icon-only ones included.
+        segmented.segmentDistribution = .fillEqually
         segmented.selectedSegment = items.firstIndex { $0.id == selectedID } ?? -1
         segmented.isHidden = items.isEmpty
     }

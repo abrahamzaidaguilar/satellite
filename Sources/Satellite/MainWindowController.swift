@@ -385,7 +385,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSToolb
     // MARK: Docking the assistants into their own window
 
     private static func makeAssistantsItem(_ controller: NSViewController) -> NSSplitViewItem {
-        let item = NSSplitViewItem(inspectorWithViewController: controller)
+        // A plain item, not an inspector: AppKit makes room for an inspector by widening the window (the page keeps its
+        // width while the panel grows, on open and while its divider is dragged), where a plain item makes the page give.
+        let item = NSSplitViewItem(viewController: controller)
+        item.holdingPriority = NSLayoutConstraint.Priority(260)   // the page, at 250, absorbs window resizes
         item.minimumThickness = 340
         item.maximumThickness = 760
         item.canCollapse = true
