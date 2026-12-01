@@ -245,6 +245,27 @@ MainActor.assumeIsolated {
     type("\u{03}")
     pump(0.5)
 
+    // --- "Run Claude Skill on This": the selection after a slash command, pasted at the prompt and not run.
+    outcome = nil
+    toasts = []
+    Task { @MainActor in
+        outcome = await sender.runSkill("case-first-contact", from: source, on: item, window: nil) { _ in .terminal(terminal) }
+    }
+    let skillDeadline = Date().addingTimeInterval(10); while outcome == nil && Date() < skillDeadline { pump(0.2) }
+    check(outcome == .inserted(.selection), "Run Claude Skill pastes the command into the terminal \u{2014} \(toasts.last ?? "")")
+    check(waitFor("/case-first-contact Case 00123456: login fails"), "the skill and the selection are at the prompt on one line, not run")
+    type("\u{03}")
+    pump(0.5)
+
+    // A web assistant can't run a skill: nothing is pasted anywhere and the person is told.
+    outcome = nil
+    let webItem = SidebarItem(WebApp(id: "web", name: "Web", url: URL(string: "https://example.com/")!, symbol: "globe"))
+    Task { @MainActor in
+        outcome = await sender.runSkill("case-first-contact", from: source, on: webItem, window: nil) { _ in .page(source) }
+    }
+    let webDeadline = Date().addingTimeInterval(10); while outcome == nil && Date() < webDeadline { pump(0.2) }
+    check(outcome == .failed("not a terminal"), "a web assistant does not take a skill")
+
     terminal.teardown()
     try? FileManager.default.removeItem(at: pageFile)
 }

@@ -294,6 +294,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSToolb
                     guard let pane = view?.pane else { return }
                     self?.send(from: pane, assistantID: id, selectionOnly: true)
                 })
+            SkillContextMenu.extend(
+                menu, hasSelection: !request.selectionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                isAssistantPage: view.pane?.isAssistant ?? false, hasTerminal: self.registry.items(.assistants).contains { $0.terminal != nil },
+                skills: SkillContextMenu.installedSkills(),
+                run: { [weak self, weak view] skill in self?.runSkill(skill.id, from: view?.pane) })
         }
     }
 
@@ -537,6 +542,32 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSToolb
         window?.makeKeyAndOrderFront(nil)
         Task { @MainActor in
             await assistantSender.send(from: source, to: assistant, selectionOnly: selectionOnly, window: window) { [weak self] id in
+                guard let self else { return nil }
+                self.showAssistant(id)
+                guard self.assistantsVC.selectedID == id else { return nil }
+                if let terminal = self.assistantsVC.selectedTerminal { return .terminal(terminal) }
+                return self.assistantsVC.selectedPane.map { .page($0) }
+            }
+        }
+    }
+
+    /// Puts `/<skill> <the selection>` at the prompt of the Claude terminal in the side panel (the one in front if it is
+    /// a Claude terminal, else the first Claude terminal, else the first terminal). It never presses Return.
+    func runSkill(_ skill: String, from source: WebPane?) {
+        guard let source else {
+            Toast.show("Open a page first", in: window)
+            return
+        }
+        let terminals = registry.items(.assistants).filter { $0.terminal != nil }
+        func isClaude(_ item: SidebarItem) -> Bool { (item.terminal?.command ?? "").lowercased().contains("claude") }
+        let assistant = terminals.first { $0.id == assistantsVC.selectedID && isClaude($0) } ?? terminals.first(where: isClaude) ?? terminals.first
+        guard let assistant else {
+            Toast.show("Add the Claude terminal in Settings > Apps first", in: window)
+            return
+        }
+        window?.makeKeyAndOrderFront(nil)
+        Task { @MainActor in
+            await assistantSender.runSkill(skill, from: source, on: assistant, window: window) { [weak self] id in
                 guard let self else { return nil }
                 self.showAssistant(id)
                 guard self.assistantsVC.selectedID == id else { return nil }

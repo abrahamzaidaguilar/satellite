@@ -370,6 +370,53 @@ final class AssistantSender {
         return .inserted(kind)
     }
 
+    /// Puts `/<skill> <the selection>` at the prompt of a terminal assistant, opening it with `open`, and never presses
+    /// Return (the person reads it first). It asks first, like sending a selection, unless the assistant is trusted.
+    /// Skills run in a terminal, so an assistant that is a web page gets nothing.
+    @discardableResult
+    func runSkill(_ skill: String, from source: WebPane, on assistant: SidebarItem, window: NSWindow?,
+                  open: (String) -> AssistantDestination?) async -> Outcome {
+        guard !isSending else { return .cancelled }
+        isSending = true
+        defer { isSending = false }
+
+        guard source.didCreateView, source.webView.url != nil else {
+            toast("Open a page first", window, 2.5)
+            return .noPage
+        }
+        let selected = await PageSelection.text(in: source.webView)
+        guard !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            toast("Select some text first", window, 2.5)
+            return .nothingSelected
+        }
+        if !trust.isTrusted(assistant.id) {
+            let answer = await confirm(.selection, assistant.name, window)
+            guard answer.send else { return .cancelled }
+            if answer.remember { trust.set(assistant.id, trusted: true) }
+        }
+
+        let line = SkillContextMenu.commandLine(skill: skill, selection: selected)
+        let payload = AssistantPayload(kind: .selection, text: line)
+        switch open(assistant.id) {
+        case .terminal(let terminal)?:
+            terminal.view.window?.makeFirstResponder(terminal.view)
+            switch terminal.paste(line) {
+            case .pasted:
+                toast("Pasted /\(skill) with the selection into \(assistant.name). Check it, then press Return.", window, 4)
+                return .inserted(.selection)
+            case .notRunning:
+                return copy(payload, assistant: assistant.name, reason: "its session has ended (press Return there to start a new one)", window: window, toTerminal: true)
+            case .unsafe:
+                return copy(payload, assistant: assistant.name, reason: "the program running in it doesn\u{2019}t accept a safe paste", window: window, toTerminal: true)
+            }
+        case .page?:
+            toast("Skills run in a terminal assistant: add the Claude terminal in Settings > Apps.", window, 4)
+            return .failed("not a terminal")
+        case nil:
+            return copy(payload, assistant: assistant.name, reason: "it couldn\u{2019}t be opened", window: window, toTerminal: true)
+        }
+    }
+
     private func copy(_ payload: AssistantPayload, assistant: String, reason: String, window: NSWindow?, toTerminal: Bool = false) -> Outcome {
         pasteboard.clearContents()
         pasteboard.setString(payload.text, forType: .string)
